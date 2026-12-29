@@ -1,0 +1,104 @@
+/// Lines of text: which outline goes where.
+namespace omacalc.text
+
+@derive(Copy)
+pub struct Letter { pub glyph: u8, pub x: f64, pub y: f64 }
+
+pub struct Line { pub size: i32, pub letters: Vec<Letter>, pub width: f64 }
+
+/// How wide something is that is `units` thousandths of the size, as FreeType and Qt round it.
+priv fn wide(units: u64, size: i32) -> f64 {
+    let k = (size.to_u64() * 4194304 + 500) / 1000
+    (units * k >> 16).to_f64() / 64.0
+}
+
+/// From the top of a line to where its letters stand, and from there to its end.
+pub fn ascent(size: i32) -> f64 { (1025 * size.to_u64() * 64 / 1000).to_f64() / 64.0 }
+pub fn descent(size: i32) -> f64 { (275 * size.to_u64() * 64 / 1000).to_f64() / 64.0 }
+/// Lines are a whole number of pixels high.
+pub fn height(size: i32) -> f64 { (ascent(size) + descent(size)).ceil() }
+
+/// The glyph of a character, and its width.
+priv fn find(c: u32) -> (u8, u64) {
+    let d: [u8] = omacalc.letters.CHARS
+    let low: u64 = 0
+    let high = d.len() / 5
+    while low < high {
+        let n = (low + high) / 2
+        let at = n * 5
+        let has = d[at].to_u32() | d[at + 1].to_u32() << 8
+        if has == c { return (d[at + 2], d[at + 3].to_u64() | d[at + 4].to_u64() << 8) }
+        if has < c { low = n + 1 } else { high = n }
+    }
+    // Nothing the program says; but never less than a gap.
+    find(' ' + 128)
+}
+
+priv fn number(d: [u8], mut at: u64) -> u64 {
+    let v = d[at].to_u64()
+    at += 1
+    if v < 128 { return v }
+    at += 1
+    (v & 127) << 8 | d[at - 1].to_u64()
+}
+priv fn signed(v: u64) -> i64 { if v & 1 == 0 { (v >> 1).to_i64() } else { -((v + 1) >> 1).to_i64() } }
+
+/// Lays a text out. Words in scripts that join or stack their letters are ready-made.
+pub fn line(text: str, size: i32) -> Line {
+    let out = Line { size, letters: [], width: 0.0 }
+    let d: [u8] = omacalc.letters.WORDS
+    let word: [u8] = text
+    let at: u64 = 0
+    while at < d.len() && text.len() > 1 {
+        let n = d[at].to_u64()
+        let same = std.bytes.eq(d[at + 1..at + 1 + n], word)
+        at += 1 + n
+        let width = number(d, mut at)
+        let count = d[at]
+        at += 1
+        for _ in 0..count {
+            let glyph = d[at]
+            at += 1
+            let x = signed(number(d, mut at))
+            let y = signed(number(d, mut at))
+            let k = size.to_f64() / 1000.0
+            if same { out.letters.push(Letter { glyph, x: x.to_f64() * k, y: y.to_f64() * k }) }
+        }
+        if same { out.width = wide(width, size); return out }
+    }
+    for c in text.chars() {
+        let (glyph, units) = find(if c == ' ' { 160 } else { c })
+        out.letters.push(Letter { glyph, x: out.width, y: 0.0 })
+        out.width += wide(units, size)
+    }
+    out
+}
+
+/// The end of a text that fits, after an ellipsis, if all of it does not.
+pub fn line_within(text: str, size: i32, room: f64) -> Line {
+    let whole = line(text, size)
+    if whole.width <= room { return whole }
+    let dots = line("…", size)
+    let n = whole.letters.len()
+    while n > 0 && whole.width - whole.letters[n - 1].x + dots.width <= room { n -= 1 }
+    let back = if n < whole.letters.len() { whole.letters[n].x } else { whole.width }
+    for i in n..whole.letters.len() {
+        let l = whole.letters[i]
+        l.x += dots.width - back
+        dots.letters.push(l)
+    }
+    dots.width += whole.width - back
+    dots
+}
+
+/// The largest size, down to `least`, at which a text fits.
+pub fn line_to_fit(text: str, most: i32, least: i32, room: f64) -> Line {
+    let size = most
+    while true {
+        let l = line(text, size)
+        if l.width <= room || size <= least { return l }
+        // A good guess, but not below the answer.
+        size = std.num.clamp((size.to_f64() * room / l.width + 1.0).to_i32(), least, size - 1)
+    }
+    line(text, least)
+}

@@ -1,0 +1,258 @@
+/// The calculator's face: the display and twenty keys, how they are laid out, and what they do.
+namespace omacalc.face
+
+/// The size it is designed at. Every size in here is for that, and grows with the window.
+priv const WIDE: f64 = 400.0
+priv const HIGH: f64 = 568.0
+pub const LEAST: (i32, i32) = (300, 430)
+
+/// The size of a new window, for the desktop's text scale.
+pub fn launch_size(text_scale: f64) -> (i32, i32) {
+    let k = if text_scale.is_finite() && text_scale > 0.0 { text_scale } else { 1.0 }
+    (std.num.max(LEAST.0, round(WIDE * k)), std.num.max(LEAST.1, round(HIGH * k)))
+}
+
+/// What the desktop says about its text scale; nothing for nonsense.
+pub fn text_scale(v: f64) -> Option<f64> { if v > 0.0 { .Some(std.num.clamp(v, 0.5, 3.0)) } else { .None } }
+
+priv fn round(v: f64) -> i32 { (v + 0.5).floor().to_i32() }
+
+@derive(Copy)
+pub struct Box { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+pub fn Box.has(b: Box, x: f64, y: f64) -> bool { x >= b.x && y >= b.y && x < b.x + b.w && y < b.y + b.h }
+
+@derive(Copy, Eq)
+pub enum Kind { Number, Operator, Equals }
+
+/// The keys, from left to right and from top to bottom.
+pub const KEYS: u64 = 20
+
+pub fn key_of(n: u64) -> omacalc.calc.Key {
+    match n {
+        0 => .Clear, 1 => .Sign, 2 => .Percent, 3 => .Operator(.Divide),
+        4 => .Digit(7), 5 => .Digit(8), 6 => .Digit(9), 7 => .Operator(.Multiply),
+        8 => .Digit(4), 9 => .Digit(5), 10 => .Digit(6), 11 => .Operator(.Subtract),
+        12 => .Digit(1), 13 => .Digit(2), 14 => .Digit(3), 15 => .Operator(.Add),
+        16 => .Digit(0), 17 => .Point, 18 => .Backspace, _ => .Equals,
+    }
+}
+
+pub fn kind_of(n: u64) -> Kind { if n == 19 { .Equals } else if n % 4 == 3 { .Operator } else { .Number } }
+
+priv const LABELS: [str; 20] = ["AC", "±", "%", "÷", "7", "8", "9", "×", "4", "5", "6", "−", "1", "2", "3", "+", "0", "", "", "="]
+
+/// Who holds a key down: the mouse, or a finger by its number.
+pub const MOUSE: i32 = -1
+
+pub struct Face {
+    pub calc: omacalc.calc.Calculator,
+    pub words: omacalc.words.Words,
+    pub theme: omacalc.theme.Theme = omacalc.theme.Theme {},
+    priv w: f64,
+    priv h: f64,
+    /// The key the mouse is over.
+    priv over: Option<u64> = .None,
+    priv held: Vec<(i32, u64)> = [],
+    /// Where the fingers are: lifting one does not say so.
+    priv fingers: Vec<(i32, f64, f64)> = [],
+    pub dirty: bool = true,
+}
+
+pub fn Face.new(move calc: omacalc.calc.Calculator, move words: omacalc.words.Words) -> Face { Face { calc, words, w: WIDE, h: HIGH } }
+
+// ---- layout
+
+priv fn Face.scaled(f: Face, size: f64) -> f64 { std.num.max(1.0, (size * std.num.min(f.w / WIDE, f.h / HIGH) + 0.5).floor()) }
+
+priv fn Face.keypad(f: Face) -> Box {
+    let edge = f.scaled(20.0)
+    let h = ((f.h - 2.0 * edge) * 0.68 + 0.5).floor()
+    Box { x: edge, y: f.h - edge - h, w: f.w - 2.0 * edge, h }
+}
+
+pub fn Face.key_box(f: Face, n: u64) -> Box {
+    let all = f.keypad()
+    let gap = f.scaled(12.0)
+    let w = (all.w - 3.0 * gap) / 4.0
+    let h = (all.h - 4.0 * gap) / 5.0
+    // Edges fall on whole pixels, so some keys are one wider than others.
+    let x = (n % 4).to_f64() * (w + gap)
+    let y = (n / 4).to_f64() * (h + gap)
+    let left = (x + 0.5).floor()
+    let top = (y + 0.5).floor()
+    Box { x: all.x + left, y: all.y + top, w: (x + w + 0.5).floor() - left, h: (y + h + 0.5).floor() - top }
+}
+
+/// The part above the line, where the numbers are.
+priv fn Face.display_box(f: Face) -> Box {
+    let edge = f.scaled(20.0)
+    let side = edge + f.scaled(8.0)
+    Box { x: side, y: edge, w: f.w - 2.0 * side, h: f.line_y() - f.scaled(24.0) - edge }
+}
+priv fn Face.line_y(f: Face) -> f64 { f.keypad().y - f.scaled(22.0) - 1.0 }
+
+/// The middle of a length as Qt has it: odd ones have theirs half a pixel on.
+priv fn middle(v: f64) -> f64 { if v.to_i64() % 2 == 1 { (v + 1.0) / 2.0 } else { v / 2.0 } }
+/// Where something begins that is centred in something else.
+priv fn centred(all: f64, own: f64) -> f64 { (middle(all) - middle(own) + 0.5).floor() }
+
+pub fn Face.label(f: Face, n: u64) -> str { if n == 17 { f.calc.decimal_point() } else { LABELS[n].clone() } }
+pub fn Face.display(f: Face) -> str { f.calc.display(f.words.get(.Error)) }
+
+/// The two texts and the boxes they are in, for who can't see them.
+pub fn Face.expression_box(f: Face) -> Box { let b = f.display_box(); Box { h: omacalc.text.height(f.scaled(21.0).to_i32()), ..b } }
+pub fn Face.result_box(f: Face) -> Box {
+    let b = f.display_box()
+    let h = omacalc.text.height(f.result(b).size)
+    Box { x: b.x, y: b.y + b.h - h, w: b.w, h }
+}
+priv fn Face.result(f: Face, b: Box) -> omacalc.text.Line { omacalc.text.line_to_fit(f.display(), f.scaled(76.0).to_i32(), f.scaled(22.0).to_i32(), b.w) }
+
+pub fn Face.resize(mut f: Face, w: i32, h: i32) {
+    f.w = w.to_f64()
+    f.h = h.to_f64()
+    f.dirty = true
+}
+
+// ---- drawing
+
+pub fn Face.draw(mut f: Face, mut s: omacalc.scene.Scene, scale: f64) {
+    f.dirty = false
+    let page = f.theme.page
+    let ink = f.theme.ink
+    s.begin(f.w.to_i32(), f.h.to_i32(), scale, page)
+    let b = f.display_box()
+    s.part()
+    let t = omacalc.text.line_within(f.calc.expression(), f.scaled(21.0).to_i32(), b.w)
+    s.text(t, b.x, b.y + omacalc.text.ascent(t.size), omacalc.theme.mix(page, ink, 0.5))
+    s.part()
+    let t = f.result(b)
+    s.text(t, b.x + b.w - t.width, b.y + b.h - omacalc.text.height(t.size) + omacalc.text.ascent(t.size), ink)
+    s.part()
+    let all = f.keypad()
+    let line = s.area(all.x, f.line_y(), all.w, 1.0)
+    s.fill(line, omacalc.theme.mix(page, ink, 0.16))
+    for n in 0..KEYS { f.draw_key(mut s, n) }
+}
+
+priv fn Face.draw_key(f: Face, mut s: omacalc.scene.Scene, n: u64) {
+    let page = f.theme.page
+    let ink = f.theme.ink
+    let b = f.key_box(n)
+    let down = f.is_held(n)
+    let over = f.over == .Some(n)
+    s.part()
+    let a = s.area(b.x, b.y, b.w, b.h)
+    let radius = std.num.min(14.0, b.h * 0.18) * s.scale
+    let lift = if down { 0.09 } else if over { 0.045 } else { 0.0 }
+    match kind_of(n) {
+        .Number => s.round(a, radius, omacalc.theme.mix(page, ink, 0.05 + lift), std.num.max((s.scale + 0.5).to_i32(), 1), omacalc.theme.mix(page, ink, 0.13)),
+        .Operator => s.round(a, radius, omacalc.theme.mix(page, ink, 0.16 + lift)),
+        .Equals => s.round(a, radius, omacalc.theme.mix(ink, page, if down { 0.22 } else if over { 0.1 } else { 0.0 })),
+    }
+    let size = std.num.min(b.h * 0.42, b.w * 0.3)
+    if n == 18 {
+        let w = (size * 1.3 + 0.5).floor()
+        let h = (w * 0.72 + 0.5).floor()
+        s.backspace(b.x + centred(b.w, w), b.y + centred(b.h, h), w, h, ink)
+        return
+    }
+    let t = omacalc.text.line(f.label(n), round(size))
+    let y = b.y + centred(b.h, omacalc.text.height(t.size)) + omacalc.text.ascent(t.size)
+    s.text(t, b.x + centred(b.w, t.width), y, if kind_of(n) == .Equals { page } else { ink })
+}
+
+// ---- mouse and fingers
+
+priv fn Face.is_held(f: Face, n: u64) -> bool {
+    for (_, k) in f.held { if k == n { return true } }
+    false
+}
+
+priv fn Face.at(f: Face, x: f64, y: f64) -> Option<u64> {
+    for n in 0..KEYS { if f.key_box(n).has(x, y) { return .Some(n) } }
+    .None
+}
+
+/// The mouse is at (x, y). While it holds a key, no other one notices it.
+pub fn Face.hover(mut f: Face, x: f64, y: f64) {
+    let over = f.at(x, y)
+    for (who, k) in f.held { if who == MOUSE && over != .Some(k) { over = .None } }
+    if over != f.over { f.over = over; f.dirty = true }
+}
+
+pub fn Face.leave(mut f: Face) { if !f.over.is_none() { f.over = .None; f.dirty = true } }
+
+pub fn Face.press(mut f: Face, who: i32, x: f64, y: f64) {
+    if who != MOUSE { f.drag(who, x, y) }
+    if f.at(x, y) is .Some(n) { f.held.push((who, n)); f.dirty = true }
+}
+
+/// Lets go of a key at (x, y); that works the key if it is still there.
+pub fn Face.release(mut f: Face, who: i32, x: f64, y: f64) {
+    for i in 0..f.held.len() {
+        let (by, n) = f.held[i]
+        if by != who { continue }
+        let _ = f.held.try_remove(i)
+        f.dirty = true
+        if f.key_box(n).has(x, y) { f.calc.press(key_of(n)) }
+        break
+    }
+    if who == MOUSE { f.hover(x, y) }
+}
+
+/// A finger moves.
+pub fn Face.drag(mut f: Face, who: i32, x: f64, y: f64) {
+    f.fingers.retain { p => p.0 != who }
+    f.fingers.push((who, x, y))
+}
+
+/// A finger goes.
+pub fn Face.lift(mut f: Face, who: i32) {
+    for i in 0..f.fingers.len() {
+        let (by, x, y) = f.fingers[i]
+        if by != who { continue }
+        let _ = f.fingers.try_remove(i)
+        f.release(who, x, y)
+        break
+    }
+}
+
+/// Something else took the fingers, or the mouse.
+pub fn Face.cancel(mut f: Face) {
+    f.fingers.clear()
+    if f.held.len() > 0 { f.held.clear(); f.dirty = true }
+}
+
+// ---- the keyboard
+
+/// A key by its XKB symbol and the text it makes. False when it means nothing here.
+pub fn Face.key(mut f: Face, sym: u32, text: u32) -> bool {
+    let key: Option<omacalc.calc.Key> = match sym {
+        // The keypad without Num Lock has names of its own. A calculator has no use for arrows, and
+        // a compositor may give a new window a keyboard whose Num Lock is off.
+        0xff9e => .Some(.Digit(0)), 0xff9c => .Some(.Digit(1)), 0xff99 => .Some(.Digit(2)), 0xff9b => .Some(.Digit(3)), 0xff96 => .Some(.Digit(4)),
+        0xff9d => .Some(.Digit(5)), 0xff98 => .Some(.Digit(6)), 0xff95 => .Some(.Digit(7)), 0xff97 => .Some(.Digit(8)), 0xff9a => .Some(.Digit(9)),
+        0xff9f => .Some(.Point),
+        0xff0d | 0xff8d | 0xfe34 => .Some(.Equals),
+        0xff08 => .Some(.Backspace),
+        0xff1b | 0xffff => .Some(.Clear),
+        _ => match text {
+            '=' => .Some(.Equals),
+            ',' | '.' => .Some(.Point),
+            's' | 'S' => .Some(.Sign),
+            'c' | 'C' => .Some(.Clear),
+            'x' | 'X' | '*' => .Some(.Operator(.Multiply)),
+            '+' => .Some(.Operator(.Add)), '-' => .Some(.Operator(.Subtract)), '/' => .Some(.Operator(.Divide)), '^' => .Some(.Operator(.Power)),
+            '%' => .Some(.Percent),
+            _ => if text >= '0' && text <= '9' { .Some(.Digit((text - '0').to_u8())) } else {
+                let point = f.calc.decimal_point()
+                let its = false
+                for c in point.chars() { its = c == text }
+                if its { .Some(.Point) } else { .None }
+            },
+        },
+    }
+    if key is .Some(k) { f.calc.press(k); f.dirty = true; true } else { false }
+}

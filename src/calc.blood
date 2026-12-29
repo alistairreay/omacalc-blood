@@ -41,6 +41,8 @@ priv fn value(entry: str) -> f64 {
 priv fn chopped(entry: str) -> str { entry[0..entry.len() - 1].clone() }
 
 pub fn Calculator.new(move locale: omacalc.locale.Locale) -> Calculator { Calculator { locale } }
+/// What the locale puts before the decimals.
+pub fn Calculator.decimal_point(c: Calculator) -> str { c.locale.point.clone() }
 
 /// The line above the display.
 pub fn Calculator.expression(c: Calculator) -> str {

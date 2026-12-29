@@ -1,0 +1,478 @@
+/// Drawing with the graphics processor: the same scene, through OpenGL ES 2 into buffers the
+/// compositor reads without a copy.
+///
+/// EGL, OpenGL and GBM are opened only when it is asked for. They are the driver, which takes far
+/// more memory than the rest of the program.
+namespace omacalc.gpu
+
+pub extern service Gl {
+    /// eglCreateContext and eglCreateImageKHR.
+    @indirect priv fn context_c(fp: u64, display: std.ffi.CSize, config: std.ffi.CSize, share: std.ffi.CSize, @ptr what: [i32]) -> std.ffi.CSize
+    @indirect priv fn image_c(fp: u64, display: std.ffi.CSize, context: std.ffi.CSize, target: std.ffi.CSize, buffer: std.ffi.CSize, @ptr what: [i32]) -> std.ffi.CSize
+    /// eglChooseConfig, for the first one that fits.
+    @indirect priv fn config_c(fp: u64, display: std.ffi.CSize, @ptr what: [i32], mut out: std.ffi.CSize, room: i32, mut n: i32) -> std.ffi.CSize
+    @indirect priv fn bo_c(fp: u64, device: std.ffi.CSize, w: u32, h: u32, format: u32, @ptr modifiers: [u64], n: u32, flags: u32) -> std.ffi.CSize
+    /// gbm_bo_get_modifier: 64 bits everywhere.
+    @indirect priv fn modifier_c(fp: u64, bo: std.ffi.CSize) -> u64
+    @indirect priv fn with_name_c(fp: u64, @ptr name: [u8]) -> std.ffi.CSize
+    /// A function that takes a program and a name: glGetUniformLocation.
+    @indirect priv fn uniform_c(fp: u64, program: u32, @ptr name: [u8]) -> i32
+    @indirect priv fn attribute_c(fp: u64, program: u32, at: u32, @ptr name: [u8]) -> std.ffi.CSize
+    /// Functions that make or delete one thing: glGenTextures and its like.
+    @indirect priv fn name_c(fp: u64, n: i32, mut id: u32) -> std.ffi.CSize
+    /// glGetShaderiv, glGetProgramiv.
+    @indirect priv fn number_c(fp: u64, a: u32, b: u32, mut v: i32) -> std.ffi.CSize
+    @indirect priv fn floats_c(fp: u64, at: i32, n: i32, @ptr v: [f32]) -> std.ffi.CSize
+    @indirect priv fn words_c(fp: u64, target: u32, bytes: std.ffi.CSsize, @ptr v: [u32], usage: u32) -> std.ffi.CSize
+    @indirect priv fn shorts_c(fp: u64, target: u32, bytes: std.ffi.CSsize, @ptr v: [u16], usage: u32) -> std.ffi.CSize
+    @indirect priv fn pixels_c(fp: u64, target: u32, level: i32, x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr v: [u8]) -> std.ffi.CSize
+    @indirect priv fn storage_c(fp: u64, target: u32, level: i32, inner: i32, w: i32, h: i32, border: i32, format: u32, kind: u32, v: std.ffi.CSize) -> std.ffi.CSize
+    @indirect priv fn read_c(fp: u64, x: i32, y: i32, w: i32, h: i32, format: u32, kind: u32, @ptr mut v: [u8]) -> std.ffi.CSize
+    /// glClearColor.
+    @indirect priv fn color_c(fp: u64, red: f32, green: f32, blue: f32, alpha: f32) -> std.ffi.CSize
+}
+
+/// XRGB8888, as DRM calls it.
+pub const FORMAT: u32 = 0x34325258
+/// "Whatever the driver chose": no modifier is known.
+pub const NO_MODIFIER: u64 = 0x00ff_ffff_ffff_ffff
+
+priv const TEXTURE: u32 = 0x0DE1
+priv const FRAMEBUFFER: u64 = 0x8D40
+priv const RENDERBUFFER: u64 = 0x8D41
+priv const ARRAY: u32 = 0x8892
+priv const ELEMENTS: u32 = 0x8893
+priv const BYTE: u32 = 0x1401
+priv const SHORT: u64 = 0x1402
+priv const ALPHA: u32 = 0x1906
+priv const RGBA: u32 = 0x1908
+
+/// Colours leave the vertices multiplied by their alpha. `turn` is how the picture is rotated.
+/// There are two programs, neither with a branch: rectangles, which hide what lies under them and
+/// need no blending, and masks. Where in the atlas a mask lies comes from the vertices as it is: a
+/// program that works it out for each pixel can't have the texture read ahead.
+priv const VERTEX: str = "
+attribute vec2 at; attribute vec4 color; attribute vec2 from;
+uniform vec2 size; uniform vec4 turn; uniform vec2 atlas_size;
+varying vec2 v_from; varying mediump vec4 v_color;
+void main() {
+    vec2 p = at * size - 1.0;
+    v_from = from * atlas_size; v_color = vec4(color.bgr * color.a, color.a);
+    gl_Position = vec4(dot(p, turn.xy), dot(p, turn.zw), 0.0, 1.0);
+}
+"
+priv const FLAT: str = "
+varying mediump vec4 v_color;
+void main() { gl_FragColor = v_color; }
+"
+priv const MASK: str = "
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec2 v_from; varying mediump vec4 v_color;
+uniform sampler2D atlas;
+void main() { gl_FragColor = v_color * texture2D(atlas, v_from).a; }
+"
+
+/// The functions used, found by name in `Gpu.f`.
+priv const EGL_NAMES: str = "eglGetProcAddress eglInitialize eglBindAPI eglChooseConfig eglCreateContext eglMakeCurrent eglTerminate"
+priv const LATE_NAMES: str = "eglGetPlatformDisplayEXT eglCreateImageKHR eglDestroyImageKHR glEGLImageTargetRenderbufferStorageOES"
+priv const GBM_NAMES: str = "gbm_create_device gbm_device_destroy gbm_bo_create gbm_bo_destroy gbm_bo_get_fd gbm_bo_get_stride gbm_bo_get_modifier"
+/// Only where the library has them.
+priv const GBM_MORE: str = "gbm_bo_create_with_modifiers2 gbm_bo_create_with_modifiers gbm_bo_get_plane_count gbm_bo_get_stride_for_plane gbm_bo_get_offset gbm_bo_get_fd_for_plane"
+priv const GL_NAMES: str = "glCreateShader glShaderSource glCompileShader glGetShaderiv glCreateProgram glAttachShader glBindAttribLocation glLinkProgram glGetProgramiv glUseProgram glGetUniformLocation glUniform2fv glUniform4fv glGenTextures glBindTexture glTexParameteri glTexImage2D glTexSubImage2D glPixelStorei glGenBuffers glBindBuffer glBufferData glVertexAttribPointer glEnableVertexAttribArray glDisableVertexAttribArray glDrawElements glGenFramebuffers glBindFramebuffer glFramebufferRenderbuffer glCheckFramebufferStatus glGenRenderbuffers glBindRenderbuffer glDeleteRenderbuffers glDeleteFramebuffers glViewport glEnable glDisable glBlendFunc glFlush glFinish glGetString glRenderbufferStorage glReadPixels glClear glClearColor glGetError"
+
+/// One piece of memory of a buffer, as the compositor wants to hear of it.
+@derive(Copy)
+pub struct Plane { pub fd: i32, pub offset: u32, pub stride: u32 }
+
+/// A picture the driver draws into and the compositor shows. `planes` are for the compositor; who
+/// takes the target closes them.
+pub struct Target { bo: u64 = 0, image: u64 = 0, render: u32 = 0, frame: u32 = 0, pub planes: Vec<Plane> = [], pub modifier: u64 = NO_MODIFIER }
+
+/// A program, and where its settings are.
+@derive(Copy)
+struct Program { id: u32 = 0, size: i32 = -1, turn: i32 = -1, atlas_size: i32 = -1 }
+
+pub struct Gpu {
+    /// Functions of EGL, GBM and OpenGL, by name.
+    priv f: Map<str, u64> = Map.new(),
+    priv fd: i32 = -1,
+    priv device: u64 = 0,
+    priv display: u64 = 0,
+    priv modifiers: Vec<u64> = [],
+    priv flat: Program = Program {},
+    priv mask: Program = Program {},
+    /// The atlas: a texture that all masks share, in rows of like height. A row is its top, its
+    /// height and its next free column.
+    priv high: i32 = 0,
+    priv rows: Vec<(i32, i32, i32)> = [],
+    priv end: i32 = 0,
+    /// Where each of the scene's masks lies in it: x, then y in the upper half.
+    priv places: Vec<u32> = [],
+    priv generation: u32 = 0,
+    /// The corners of everything, as they go to the driver.
+    priv sheet: Vec<u32> = [],
+    /// The driver does not make the compositor wait for it, so this program has to.
+    priv wait: bool = false,
+}
+
+/// Width of the atlas.
+priv const WIDE: i32 = 1024
+/// As many things as are drawn at once.
+priv const MOST: u64 = 1024
+
+@inline
+priv fn low(v: u64) -> u32 { (v & 0xffff_ffff).to_u32() }
+priv fn signed(v: u32) -> i32 { if v < 0x8000_0000 { v.to_i32() } else { (v.to_i64() - 0x1_0000_0000).to_i32() } }
+priv fn size(v: u64) -> std.ffi.CSize { std.ffi.CSize.from_u64(v) }
+
+priv fn Gpu.fp(g: Gpu, name: str) -> u64 { g.f.lookup(name) ?? 0 }
+
+/// Calls a function with up to seven integers.
+priv fn Gpu.do(g: Gpu, name: str, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0, f: u64 = 0, h: u64 = 0) -> u64 needs { omacalc.sys.Sys } {
+    omacalc.sys.Sys.call(g.fp(name), a, b, c, d, e, f, h)
+}
+
+priv fn Gpu.library(mut g: Gpu, file: str, names: str, must: bool = true) -> bool needs { omacalc.sys.Sys } {
+    let lib = omacalc.sys.Sys.library(file)
+    if lib == 0 { return false }
+    for n in names.split(" ") {
+        let at = omacalc.sys.Sys.function(lib, n)
+        if at != 0 { let _ = g.f.insert(n.clone(), at) } else if must { return false }
+    }
+    true
+}
+
+/// Opens the driver of the DRM device `fd`, which this takes over; -1 for one that draws into
+/// memory of its own, for tests. `modifiers` are the layouts the compositor can read. Answers
+/// what is missing when that does not work.
+pub fn open(fd: i32, modifiers: Vec<u64>) -> Result<Gpu, str> needs { omacalc.sys.Sys, Gl } {
+    let g = Gpu { fd, modifiers: modifiers.clone() }
+    let why = g.start()
+    if why.is_empty() { return .Ok(g) }
+    g.close()
+    .Err(why)
+}
+
+priv fn Gpu.start(mut g: Gpu) -> str needs { omacalc.sys.Sys, Gl } {
+    // Where the screen is built in upside down, the driver might turn what it draws by itself.
+    // This program does that, because only it can tell the compositor.
+    let _ = omacalc.sys.Sys.setenv("MESA_GL_PREROTATE\0", "0\0", 1)
+    if !g.library("libEGL.so.1", EGL_NAMES) { return "there is no EGL library" }
+    if !g.library("libGLESv2.so.2", GL_NAMES) { return "there is no OpenGL ES library" }
+    for n in LATE_NAMES.split(" ") {
+        let at = Gl.with_name_c(g.fp("eglGetProcAddress"), "$n\0").to_u64()
+        if at == 0 { return "the driver has no $n" }
+        let _ = g.f.insert(n.clone(), at)
+    }
+    if g.fd >= 0 {
+        if !g.library("libgbm.so.1", GBM_NAMES) { return "there is no GBM library" }
+        let _ = g.library("libgbm.so.1", GBM_MORE, false)
+        g.device = g.do("gbm_create_device", g.fd.to_u64())
+        if g.device == 0 { return "GBM does not know the device" }
+    }
+    // EGL_PLATFORM_GBM_KHR, or EGL_PLATFORM_SURFACELESS_MESA.
+    g.display = g.do("eglGetPlatformDisplayEXT", if g.fd >= 0 { 0x31D7 } else { 0x31DD }, g.device)
+    if g.display == 0 || low(g.do("eglInitialize", g.display)) == 0 { return "EGL does not start" }
+    let _ = g.do("eglBindAPI", 0x30A0)
+    let config = size(0)
+    let found: i32 = 0
+    // Any config that can do OpenGL ES 2: nothing is drawn to a surface of EGL's.
+    let _ = Gl.config_c(g.fp("eglChooseConfig"), size(g.display), [0x3040, 4, 0x3033, 0, 0x3038], mut config, 1, mut found)
+    let context = Gl.context_c(g.fp("eglCreateContext"), size(g.display), if found < 1 { size(0) } else { config }, size(0), [0x3098, 2, 0x3038]).to_u64()
+    if context == 0 { return "there is no OpenGL ES 2" }
+    if low(g.do("eglMakeCurrent", g.display, 0, 0, context)) == 0 { return "OpenGL needs a surface" }
+    g.wait = omacalc.sys.text_at(g.do("glGetString", 0x1F00)).starts_with("NVIDIA")
+    g.flat = g.program(FLAT)
+    g.mask = g.program(MASK)
+    if g.flat.id == 0 || g.mask.id == 0 { return "the driver refuses the shaders" }
+    // The corners of each thing, in the order of two triangles.
+    let order: Vec<u16> = Vec.with_capacity(MOST * 6)
+    for n in 0..MOST { for c in [0u64, 1u64, 2u64, 2u64, 1u64, 3u64] { order.push((n * 4 + c).to_u16()) } }
+    let elements: u32 = 0
+    let _ = Gl.name_c(g.fp("glGenBuffers"), 1, mut elements)
+    let _ = g.do("glBindBuffer", ELEMENTS.to_u64(), elements.to_u64())
+    let _ = Gl.shorts_c(g.fp("glBufferData"), ELEMENTS, std.ffi.CSsize.from_i64((order.len() * 2).to_i64()), order.view_of(), 0x88E4)
+    let vertices: u32 = 0
+    let _ = Gl.name_c(g.fp("glGenBuffers"), 1, mut vertices)
+    let _ = g.do("glBindBuffer", ARRAY.to_u64(), vertices.to_u64())
+    for n in 0u64..2u64 { let _ = g.do("glEnableVertexAttribArray", n) }
+    let _ = g.do("glPixelStorei", 0x0CF5, 1) // GL_UNPACK_ALIGNMENT
+    let _ = g.do("glDisable", 0x0BD0) // GL_DITHER
+    let _ = g.do("glBlendFunc", 1, 0x0303) // Over, premultiplied.
+    // The one texture stays bound to the first unit, where samplers look unless told otherwise.
+    let atlas: u32 = 0
+    let _ = Gl.name_c(g.fp("glGenTextures"), 1, mut atlas)
+    let _ = g.do("glBindTexture", TEXTURE.to_u64(), atlas.to_u64())
+    for (what, how) in [(0x2801u64, 0x2600u64), (0x2800u64, 0x2600u64), (0x2802u64, 0x812Fu64), (0x2803u64, 0x812Fu64)] {
+        let _ = g.do("glTexParameteri", TEXTURE.to_u64(), what, how)
+    }
+    ""
+}
+
+/// Gives back what was opened. The libraries stay: drivers do not like to be unloaded.
+pub fn Gpu.close(mut g: Gpu) needs { omacalc.sys.Sys } {
+    if g.display != 0 {
+        let _ = g.do("eglMakeCurrent", g.display)
+        let _ = g.do("eglTerminate", g.display)
+    }
+    if g.device != 0 { let _ = g.do("gbm_device_destroy", g.device) }
+    if g.fd >= 0 { let _ = omacalc.sys.Sys.close(g.fd) }
+    g.fd = -1
+}
+
+/// The vertices' program with that one for the pixels; its id is 0 when the driver refuses.
+priv fn Gpu.program(mut g: Gpu, fragment: str) -> Program needs { omacalc.sys.Sys, Gl } {
+    let program = low(g.do("glCreateProgram"))
+    let ok: i32 = 0
+    let page = omacalc.sys.pages(4096)
+    if page == 0 { return Program {} }
+    for (kind, source) in [(0x8B31u64, VERTEX.clone()), (0x8B30u64, fragment.clone())] {
+        let shader = low(g.do("glCreateShader", kind))
+        // The address of the text, then the text.
+        omacalc.sys.Sys.copy_to(page, omacalc.sys.native([page + 64]).view_of())
+        omacalc.sys.Sys.copy_to(page + 64, "$source\0")
+        let _ = g.do("glShaderSource", shader.to_u64(), 1, page, 0)
+        let _ = g.do("glCompileShader", shader.to_u64())
+        let _ = Gl.number_c(g.fp("glGetShaderiv"), shader, 0x8B81, mut ok)
+        if ok == 0 { break }
+        let _ = g.do("glAttachShader", program.to_u64(), shader.to_u64())
+    }
+    omacalc.sys.Sys.munmap(page, 4096)
+    if ok == 0 { return Program {} }
+    for (n, name) in [(0u32, "at\0"), (1u32, "color\0"), (2u32, "from\0")] { let _ = Gl.attribute_c(g.fp("glBindAttribLocation"), program, n, name) }
+    let _ = g.do("glLinkProgram", program.to_u64())
+    let _ = Gl.number_c(g.fp("glGetProgramiv"), program, 0x8B82, mut ok)
+    if ok == 0 { return Program {} }
+    let where = g.fp("glGetUniformLocation")
+    Program { id: program, size: Gl.uniform_c(where, program, "size\0"), turn: Gl.uniform_c(where, program, "turn\0"), atlas_size: Gl.uniform_c(where, program, "atlas_size\0") }
+}
+
+// ---- buffers
+
+/// A picture to draw into. `.None` when the driver has none to give.
+pub fn Gpu.target(mut g: Gpu, w: i32, h: i32) -> Option<Target> needs { omacalc.sys.Sys, Gl } {
+    let t = Target {}
+    let _ = Gl.name_c(g.fp("glGenRenderbuffers"), 1, mut t.render)
+    let _ = g.do("glBindRenderbuffer", RENDERBUFFER, t.render.to_u64())
+    if g.device == 0 {
+        // GL_RGB565 is all that OpenGL ES 2 promises; every driver of today has GL_RGBA8 too.
+        let _ = g.do("glRenderbufferStorage", RENDERBUFFER, 0x8058, w.to_u64(), h.to_u64())
+    } else {
+        t.bo = g.memory(w, h)
+        if t.bo == 0 || !g.describe(mut t) { g.drop(t); return .None }
+        let what: Vec<i32> = [0x3057, w, 0x3056, h, 0x3271, FORMAT.to_i32()]
+        for n in 0..t.planes.len() {
+            let p = t.planes[n]
+            // EGL_DMA_BUF_PLANEn_FD, OFFSET and PITCH; the modifier's halves. The fourth plane's
+            // numbers do not follow on from the others.
+            let base: i32 = if n < 3 { 0x3272 + n.to_i32() * 3 } else { 0x3440 }
+            let half: i32 = 0x3443 + n.to_i32() * 2
+            for v in [base, p.fd, base + 1, p.offset.to_i32(), base + 2, p.stride.to_i32()] { what.push(v) }
+            if t.modifier != NO_MODIFIER {
+                for v in [half, signed(low(t.modifier)), half + 1, signed(low(t.modifier >> 32))] { what.push(v) }
+            }
+        }
+        what.push(0x3038)
+        t.image = Gl.image_c(g.fp("eglCreateImageKHR"), size(g.display), size(0), size(0x3270), size(0), what.view_of()).to_u64()
+        if t.image == 0 { shut(t.planes); g.drop(t); return .None }
+        let _ = g.do("glEGLImageTargetRenderbufferStorageOES", RENDERBUFFER, t.image)
+    }
+    let _ = Gl.name_c(g.fp("glGenFramebuffers"), 1, mut t.frame)
+    let _ = g.do("glBindFramebuffer", FRAMEBUFFER, t.frame.to_u64())
+    let _ = g.do("glFramebufferRenderbuffer", FRAMEBUFFER, 0x8CE0, RENDERBUFFER, t.render.to_u64())
+    if low(g.do("glCheckFramebufferStatus", FRAMEBUFFER)) != 0x8CD5 { shut(t.planes); g.drop(t); return .None }
+    .Some(t)
+}
+
+/// Opens the device to draw with of the graphics processor that has the number `device`; -1 when
+/// that fails.
+pub fn render_node(device: u64) -> i32 needs { omacalc.sys.Sys } {
+    // As the C library takes a dev_t apart.
+    let major = device >> 8 & 0xfff | device >> 32 & 0xffff_f000
+    let minor = device & 0xff | device >> 12 & 0xffff_ff00
+    let name = omacalc.sys.find_name("/sys/dev/char/$major:$minor/device/drm", "renderD")
+    if name.is_empty() { -1 } else { omacalc.sys.open("/dev/dri/$name", omacalc.sys.O_RDWR) }
+}
+
+/// Closes the descriptors of planes.
+pub fn shut(planes: Vec<Plane>) needs { omacalc.sys.Sys } { for p in planes { let _ = omacalc.sys.Sys.close(p.fd) } }
+
+/// Memory for a picture, laid out as the compositor can read it.
+priv fn Gpu.memory(g: Gpu, w: i32, h: i32) -> u64 needs { omacalc.sys.Sys, Gl } {
+    // GBM_BO_USE_RENDERING
+    let use_it: u32 = 4
+    let known: Vec<u64> = []
+    for m in g.modifiers { if m != NO_MODIFIER { known.push(m) } }
+    if known.len() > 0 {
+        // The older function takes no flags, and does not look at the one it is given.
+        let make = g.fp("gbm_bo_create_with_modifiers2")
+        if make == 0 { make = g.fp("gbm_bo_create_with_modifiers") }
+        let bo = if make == 0 { 0u64 } else { Gl.bo_c(make, size(g.device), w.to_u32(), h.to_u32(), FORMAT, known.view_of(), known.len().to_u32(), use_it).to_u64() }
+        if bo != 0 { return bo }
+    }
+    // An old driver: it picks a layout itself, and tells the compositor's driver in its own way.
+    if g.modifiers.contains(NO_MODIFIER) { return g.do("gbm_bo_create", g.device, w.to_u64(), h.to_u64(), FORMAT.to_u64(), use_it.to_u64()) }
+    0
+}
+
+/// Asks what the memory of a target is made of.
+priv fn Gpu.describe(g: Gpu, mut t: Target) -> bool needs { omacalc.sys.Sys, Gl } {
+    let layout = Gl.modifier_c(g.fp("gbm_bo_get_modifier"), size(t.bo))
+    if g.modifiers.contains(layout) { t.modifier = layout }
+    let count = if g.fp("gbm_bo_get_plane_count") == 0 { 1u64 } else { g.do("gbm_bo_get_plane_count", t.bo) & 0xffff_ffff }
+    for n in 0..std.num.clamp(count, 1, 4) {
+        let fd = signed(low(if g.fp("gbm_bo_get_fd_for_plane") != 0 { g.do("gbm_bo_get_fd_for_plane", t.bo, n) } else { g.do("gbm_bo_get_fd", t.bo) }))
+        if fd < 0 { shut(t.planes); t.planes.clear(); return false }
+        let stride = if g.fp("gbm_bo_get_stride_for_plane") != 0 { g.do("gbm_bo_get_stride_for_plane", t.bo, n) } else { g.do("gbm_bo_get_stride", t.bo) }
+        let offset = if g.fp("gbm_bo_get_offset") != 0 { g.do("gbm_bo_get_offset", t.bo, n) } else { 0u64 }
+        t.planes.push(Plane { fd, offset: low(offset), stride: low(stride) })
+    }
+    true
+}
+
+pub fn Gpu.drop(g: Gpu, t: Target) needs { omacalc.sys.Sys, Gl } {
+    let frame = t.frame
+    let render = t.render
+    if frame != 0 { let _ = Gl.name_c(g.fp("glDeleteFramebuffers"), 1, mut frame) }
+    if render != 0 { let _ = Gl.name_c(g.fp("glDeleteRenderbuffers"), 1, mut render) }
+    if t.image != 0 { let _ = g.do("eglDestroyImageKHR", g.display, t.image) }
+    if t.bo != 0 { let _ = g.do("gbm_bo_destroy", t.bo) }
+}
+
+// ---- drawing
+
+/// Paints all of a scene, turned by that many quarters, as `turned` turns an area. A processor
+/// that draws in tiles would have to fetch what is to stay, which takes longer than drawing it.
+pub fn Gpu.paint(mut g: Gpu, s: omacalc.scene.Scene, t: Target, quarters: i32) needs { omacalc.sys.Sys, Gl } {
+    if g.generation != s.masks.generation { g.generation = s.masks.generation; g.empty() }
+    g.sheet.clear()
+    for f in s.flats {
+        let a = f.area
+        for corner in [pair(a.x0, a.y0), pair(a.x1, a.y0), pair(a.x0, a.y1), pair(a.x1, a.y1)] { g.sheet.push(corner); g.sheet.push(f.color) }
+    }
+    let masks_at = g.sheet.len()
+    // A larger atlas starts empty: then everything is put in again.
+    for _ in 0..8 { g.sheet.truncate(masks_at); if g.stamps(s) { break } }
+
+    let (w, h) = if quarters & 1 == 0 { (s.w, s.h) } else { (s.h, s.w) }
+    let _ = g.do("glBindFramebuffer", FRAMEBUFFER, t.frame.to_u64())
+    let _ = g.do("glViewport", 0, 0, w.to_u64(), h.to_u64())
+    let _ = Gl.color_c(g.fp("glClearColor"), part(s.page, 16), part(s.page, 8), part(s.page, 0), 1.0)
+    let _ = g.do("glClear", 0x4000)
+    let _ = Gl.words_c(g.fp("glBufferData"), ARRAY, std.ffi.CSsize.from_i64((g.sheet.len() * 4).to_i64()), g.sheet.view_of(), 0x88E0)
+    let turn: [f32; 4] = match quarters { 1 => [0.0, 1.0, -1.0, 0.0], 2 => [-1.0, 0.0, 0.0, -1.0], 3 => [0.0, -1.0, 1.0, 0.0], _ => [1.0, 0.0, 0.0, 1.0] }
+    for (p, each, from, to) in [(g.flat, 2u64, 0u64, masks_at), (g.mask, 3u64, masks_at, g.sheet.len())] {
+        let _ = g.do("glUseProgram", p.id.to_u64())
+        let _ = Gl.floats_c(g.fp("glUniform2fv"), p.size, 1, [2.0f32 / s.w.to_f32(), 2.0f32 / s.h.to_f32()])
+        let _ = Gl.floats_c(g.fp("glUniform4fv"), p.turn, 1, turn)
+        if each == 3 { let _ = Gl.floats_c(g.fp("glUniform2fv"), p.atlas_size, 1, [1.0f32 / WIDE.to_f32(), 1.0f32 / std.num.max(g.high, 1).to_f32()]) }
+        let _ = g.do(if each == 3 { "glEnable" } else { "glDisable" }, 0x0BE2) // GL_BLEND
+        let _ = g.do(if each == 3 { "glEnableVertexAttribArray" } else { "glDisableVertexAttribArray" }, 2)
+        let at = from
+        while at < to {
+            let n = std.num.min((to - at) / each / 4, MOST)
+            let _ = g.do("glVertexAttribPointer", 0, 2, SHORT, 0, each * 4, at * 4)
+            let _ = g.do("glVertexAttribPointer", 1, 4, BYTE.to_u64(), 1, each * 4, at * 4 + 4)
+            if each == 3 { let _ = g.do("glVertexAttribPointer", 2, 2, SHORT, 0, each * 4, at * 4 + 8) }
+            let _ = g.do("glDrawElements", 4, n * 6, 0x1403, 0)
+            at += n * 4 * each
+        }
+    }
+    let _ = g.do(if g.wait { "glFinish" } else { "glFlush" })
+}
+
+/// Where an area of a scene that is `w` by `h` lies when it is turned.
+pub fn turned(a: omacalc.scene.Area, w: i32, h: i32, quarters: i32) -> omacalc.scene.Area {
+    match quarters {
+        1 => omacalc.scene.Area { x0: a.y0, y0: w - a.x1, x1: a.y1, y1: w - a.x0 },
+        2 => omacalc.scene.Area { x0: w - a.x1, y0: h - a.y1, x1: w - a.x0, y1: h - a.y0 },
+        3 => omacalc.scene.Area { x0: h - a.y1, y0: a.x0, x1: h - a.y0, y1: a.x1 },
+        _ => a,
+    }
+}
+
+/// Whether anything went wrong since the last time.
+pub fn Gpu.failed(g: Gpu) -> bool needs { omacalc.sys.Sys } { low(g.do("glGetError")) != 0 }
+
+/// What a target shows, for tests: red, green, blue and alpha of each pixel.
+pub fn Gpu.pixels(g: Gpu, t: Target, w: i32, h: i32) -> std.bytes.Bytes needs { omacalc.sys.Sys, Gl } {
+    let out = std.bytes.Bytes.new()
+    let bytes = (w * h * 4).to_u64()
+    out.resize(bytes, 0)
+    let _ = g.do("glBindFramebuffer", FRAMEBUFFER, t.frame.to_u64())
+    let _ = Gl.read_c(g.fp("glReadPixels"), 0, 0, w, h, RGBA, BYTE, mut out.slice_mut(0, bytes))
+    out
+}
+
+/// One part of a colour, from 0 to 1.
+priv fn part(color: u32, shift: u32) -> f32 { (color >> shift & 255).to_f32() / 255.0 }
+
+/// Two numbers that fit 16 bits, in a word.
+@inline
+priv fn pair(a: i32, b: i32) -> u32 { ((a.to_i64() & 0xffff) | (b.to_i64() & 0xffff) << 16).to_u32() }
+
+/// Forgets what is in the atlas.
+priv fn Gpu.empty(mut g: Gpu) {
+    g.places.clear()
+    g.rows.clear()
+    g.end = 0
+}
+
+/// Notes the corners of all stamps. False when the atlas had to grow.
+priv fn Gpu.stamps(mut g: Gpu, s: omacalc.scene.Scene) -> bool needs { omacalc.sys.Sys, Gl } {
+    for n in g.places.len()..s.masks.list.len() { if !g.keep(s.masks, n) { return false } }
+    for t in s.stamps {
+        let m = s.masks.list[t.mask.to_u64()]
+        let place = g.places[t.mask.to_u64()]
+        let u0 = (place & 0xffff).to_i32()
+        let v0 = (place >> 16).to_i32()
+        let u1 = u0 + m.w
+        let v1 = v0 + m.h
+        // To flip a mask is to begin at its other end.
+        if t.flip & 1 != 0 { let u = u0; u0 = u1; u1 = u }
+        if t.flip & 2 != 0 { let v = v0; v0 = v1; v1 = v }
+        for (x, y, u, v) in [(t.x, t.y, u0, v0), (t.x + m.w, t.y, u1, v0), (t.x, t.y + m.h, u0, v1), (t.x + m.w, t.y + m.h, u1, v1)] {
+            g.sheet.push(pair(x, y))
+            g.sheet.push(t.color)
+            g.sheet.push(pair(u, v))
+        }
+    }
+    true
+}
+
+/// Puts the next mask into the atlas. False when that had to grow, and is empty now.
+priv fn Gpu.keep(mut g: Gpu, masks: omacalc.raster.Masks, n: u64) -> bool needs { omacalc.sys.Sys, Gl } {
+    let m = masks.list[n]
+    let (x, y) = g.room(m.w, m.h)
+    if y + m.h > g.high {
+        let high = std.num.max(g.high, 128)
+        while high < y + m.h { high *= 2 }
+        let _ = Gl.storage_c(g.fp("glTexImage2D"), TEXTURE, 0, ALPHA.to_i32(), WIDE, high, 0, ALPHA, BYTE, size(0))
+        g.high = high
+        g.empty()
+        return false
+    }
+    let start = m.start.to_u64()
+    if m.w > 0 { let _ = Gl.pixels_c(g.fp("glTexSubImage2D"), TEXTURE, 0, x, y, m.w, m.h, ALPHA, BYTE, masks.bytes.view_of()[start..start + (m.w * m.h).to_u64()]) }
+    g.places.push(pair(x, y))
+    true
+}
+
+/// A free place of that size in the atlas, which may lie below its end.
+priv fn Gpu.room(mut g: Gpu, w: i32, h: i32) -> (i32, i32) {
+    for n in 0..g.rows.len() {
+        let (top, high, next) = g.rows[n]
+        if h <= high && high <= h + h / 4 + 2 && next + w <= WIDE {
+            g.rows[n] = (top, high, next + w)
+            return (next, top)
+        }
+    }
+    let top = g.end
+    g.rows.push((top, h, w))
+    g.end += h
+    (0, top)
+}

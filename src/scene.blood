@@ -1,0 +1,188 @@
+/// What a window looks like: rectangles of one colour, and colours through masks on top of them.
+/// Whoever draws it, the program or the graphics processor, draws all rectangles first.
+namespace omacalc.scene
+
+/// A rectangle in the screen's pixels; x1 and y1 are outside.
+@derive(Copy, Eq)
+pub struct Area { pub x0: i32, pub y0: i32, pub x1: i32, pub y1: i32 }
+
+pub fn Area.and(a: Area, b: Area) -> Area {
+    Area { x0: std.num.max(a.x0, b.x0), y0: std.num.max(a.y0, b.y0), x1: std.num.min(a.x1, b.x1), y1: std.num.min(a.y1, b.y1) }
+}
+pub fn Area.with(a: Area, b: Area) -> Area {
+    if a.empty() { return b }
+    if b.empty() { return a }
+    Area { x0: std.num.min(a.x0, b.x0), y0: std.num.min(a.y0, b.y0), x1: std.num.max(a.x1, b.x1), y1: std.num.max(a.y1, b.y1) }
+}
+pub fn Area.empty(a: Area) -> bool { a.x0 >= a.x1 || a.y0 >= a.y1 }
+priv const NONE: Area = Area { x0: 0, y0: 0, x1: 0, y1: 0 }
+
+@derive(Copy)
+pub struct Flat { pub area: Area, pub color: u32 }
+
+/// A mask with its upper left pixel at (x, y). `flip` turns it: 1 left to right, 2 upside down.
+@derive(Copy)
+pub struct Stamp { pub mask: u32, pub x: i32, pub y: i32, pub flip: u32, pub color: u32 }
+
+/// Something that changes as a whole: a text, a button. Its rectangles and stamps are those from
+/// the ones of the part before it on, up to these.
+@derive(Copy)
+pub struct Part { pub area: Area = NONE, pub hash: u32 = 0, pub flats: u64 = 0, pub stamps: u64 = 0 }
+
+pub struct Scene {
+    /// Size in the screen's pixels, and how many of them make one of the interface's.
+    pub w: i32 = 0,
+    pub h: i32 = 0,
+    pub scale: f64 = 1.0,
+    pub page: u32 = 0,
+    pub flats: Vec<Flat> = [],
+    pub stamps: Vec<Stamp> = [],
+    pub parts: Vec<Part> = [],
+    pub masks: omacalc.raster.Masks = omacalc.raster.Masks.new(),
+}
+
+/// What a buffer shows: the size and colour of the page, and its parts.
+pub struct Shown { page: (i32, i32, u32), parts: Vec<(Area, u32)> }
+
+pub fn Shown.nothing() -> Shown { Shown { page: (0, 0, 0), parts: [] } }
+
+pub fn Scene.new() -> Scene { Scene {} }
+
+/// Bytes of masks that are kept, for a window that is not enlarged.
+priv const ROOM: f64 = 131072.0
+
+/// Starts anew, for a window of `w` by `h` of the interface's pixels.
+pub fn Scene.begin(mut s: Scene, w: i32, h: i32, scale: f64, page: u32) {
+    if s.masks.bytes.len().to_f64() > ROOM * std.num.max(scale * scale, 1.0) { s.masks.clear() }
+    s.w = (w.to_f64() * scale + 0.5).to_i32()
+    s.h = (h.to_f64() * scale + 0.5).to_i32()
+    s.scale = scale
+    s.page = page
+    s.flats.clear()
+    s.stamps.clear()
+    s.parts.clear()
+}
+
+/// Begins a part. What follows belongs to it.
+pub fn Scene.part(mut s: Scene) { s.parts.push(Part { flats: s.flats.len(), stamps: s.stamps.len() }) }
+
+@inline
+@overflow(wrap)
+fn stir(h: u32, v: u32) -> u32 {
+    let x = (h ^ v) * 0x9e3779b1
+    x ^ (x >> 15)
+}
+@inline
+fn bits(v: i32) -> u32 { (v.to_i64() & 0xffff_ffff).to_u32() }
+
+priv fn Scene.grow(mut s: Scene, a: Area, more: [u32]) {
+    let n = s.parts.len() - 1
+    let p = s.parts[n]
+    p.area = p.area.with(a)
+    for v in [bits(a.x0), bits(a.y0), bits(a.x1), bits(a.y1)] { p.hash = stir(p.hash, v) }
+    for v in more { p.hash = stir(p.hash, v) }
+    p.flats = s.flats.len()
+    p.stamps = s.stamps.len()
+    s.parts[n] = p
+}
+
+priv fn Scene.px(s: Scene, v: f64) -> i32 { (v * s.scale + 0.5).floor().to_i32() }
+
+/// A box in the interface's pixels as an area.
+pub fn Scene.area(s: Scene, x: f64, y: f64, w: f64, h: f64) -> Area { Area { x0: s.px(x), y0: s.px(y), x1: s.px(x + w), y1: s.px(y + h) } }
+
+pub fn Scene.fill(mut s: Scene, a: Area, color: u32) {
+    let a = a.and(Area { x0: 0, y0: 0, x1: s.w, y1: s.h })
+    if a.empty() { return }
+    s.flats.push(Flat { area: a, color })
+    s.grow(a, [color])
+}
+
+priv fn Scene.stamp(mut s: Scene, mask: u32, x: i32, y: i32, color: u32, flip: u32 = 0) {
+    let m = s.masks.list[mask.to_u64()]
+    if m.w == 0 { return }
+    s.stamps.push(Stamp { mask, x, y, flip, color })
+    s.grow(Area { x0: x, y0: y, x1: x + m.w, y1: y + m.h }, [color, mask, flip, s.masks.generation])
+}
+
+/// A box with round corners. With an edge of `line` pixels in another colour, if that is not 0.
+pub fn Scene.round(mut s: Scene, a: Area, radius: f64, color: u32, line: i32 = 0, edge: u32 = 0) {
+    let radius = std.num.max(std.num.min(radius, std.num.min(a.x1 - a.x0, a.y1 - a.y0).to_f64() / 2.0), 0.0)
+    let k = std.num.max(radius.ceil().to_i32(), line)
+    if line > 0 {
+        s.fill(Area { x0: a.x0 + k, y0: a.y0, x1: a.x1 - k, y1: a.y0 + line }, edge)
+        s.fill(Area { x0: a.x0 + k, y0: a.y1 - line, x1: a.x1 - k, y1: a.y1 }, edge)
+        s.fill(Area { x0: a.x0, y0: a.y0 + k, x1: a.x0 + line, y1: a.y1 - k }, edge)
+        s.fill(Area { x0: a.x1 - line, y0: a.y0 + k, x1: a.x1, y1: a.y1 - k }, edge)
+        s.corners(a, radius, edge)
+    }
+    s.fill(Area { x0: a.x0 + k, y0: a.y0 + line, x1: a.x1 - k, y1: a.y0 + k }, color)
+    s.fill(Area { x0: a.x0 + line, y0: a.y0 + k, x1: a.x1 - line, y1: a.y1 - k }, color)
+    s.fill(Area { x0: a.x0 + k, y0: a.y1 - k, x1: a.x1 - k, y1: a.y1 - line }, color)
+    s.corners(Area { x0: a.x0 + line, y0: a.y0 + line, x1: a.x1 - line, y1: a.y1 - line }, radius - line.to_f64(), color)
+}
+
+priv fn Scene.corners(mut s: Scene, a: Area, radius: f64, color: u32) {
+    if radius <= 0.0 { return }
+    let mask = s.masks.corner(radius)
+    let w = s.masks.list[mask.to_u64()].w
+    s.stamp(mask, a.x0, a.y0, color)
+    s.stamp(mask, a.x1 - w, a.y0, color, 1)
+    s.stamp(mask, a.x0, a.y1 - w, color, 2)
+    s.stamp(mask, a.x1 - w, a.y1 - w, color, 3)
+}
+
+/// A text of `size` pixels that begins at `x`, with its letters standing on `y`.
+pub fn Scene.text(mut s: Scene, t: omacalc.text.Line, x: f64, y: f64, color: u32) {
+    let size = t.size.to_f64() * s.scale
+    for l in t.letters {
+        // Quarters of a pixel to the right keep their distance; all of a line are equally high.
+        let right = ((x + l.x) * s.scale * 4.0 + 0.5).floor().to_i32()
+        let down = ((y - l.y) * s.scale * 64.0 + 0.5).floor().to_i32()
+        let mask = s.masks.glyph(l.glyph, size, right & 3, down & 63)
+        let m = s.masks.list[mask.to_u64()]
+        s.stamp(mask, (right >> 2) + m.left, (down >> 6) + m.top, color)
+    }
+}
+
+pub fn Scene.backspace(mut s: Scene, x: f64, y: f64, w: f64, h: f64, color: u32) {
+    let mask = s.masks.backspace(w, h, s.scale)
+    let a = s.area(x, y, w, h)
+    s.stamp(mask, a.x0, a.y0, color)
+}
+
+/// The four sides of a square, one of the interface's pixels wide.
+pub fn Scene.outline(mut s: Scene, x: f64, y: f64, size: f64, color: u32) {
+    let e = size - 1.0
+    for (dx, dy, w, h) in [(0.0f64, 0.0f64, size, 1.0f64), (0.0f64, e, size, 1.0f64), (0.0f64, 0.0f64, 1.0f64, size), (e, 0.0f64, 1.0f64, size)] {
+        let a = s.area(x + dx, y + dy, w, h)
+        s.fill(a, color)
+    }
+}
+
+pub fn Scene.cross(mut s: Scene, x: f64, y: f64, size: f64, color: u32) {
+    let mask = s.masks.cross(size, s.scale)
+    let a = s.area(x, y, size, size)
+    s.stamp(mask, a.x0, a.y0, color)
+}
+
+/// Where the scene differs from what is shown. Everywhere, when the page is another.
+pub fn Scene.changes(s: Scene, old: Shown) -> Vec<Area> {
+    if old.page != (s.w, s.h, s.page) || old.parts.len() != s.parts.len() { return [Area { x0: 0, y0: 0, x1: s.w, y1: s.h }] }
+    let out: Vec<Area> = []
+    for i in 0..s.parts.len() {
+        let p = s.parts[i]
+        let (area, hash) = old.parts[i]
+        if p.area == area && p.hash == hash { continue }
+        let a = p.area.with(area).and(Area { x0: 0, y0: 0, x1: s.w, y1: s.h })
+        if !a.empty() { out.push(a) }
+    }
+    out
+}
+
+/// To compare with the next one.
+pub fn Scene.shown(s: Scene) -> Shown {
+    let out = Shown { page: (s.w, s.h, s.page), parts: Vec.with_capacity(s.parts.len()) }
+    for p in s.parts { out.parts.push((p.area, p.hash)) }
+    out
+}

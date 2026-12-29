@@ -1,0 +1,59 @@
+/// Drawing without a graphics processor.
+namespace omacalc.soft
+
+/// `p` with a colour over it; a is 0 to 256.
+@inline
+priv fn over(p: u32, rb: u32, g: u32, a: u32) -> u32 {
+    let k = 256 - a
+    let x = ((p & 0xff00ff) * k + rb * a + 0x800080) >> 8 & 0xff00ff
+    let y = ((p & 0x00ff00) >> 8) * k + g * a + 0x80 & 0xff00
+    0xff000000 | x | y
+}
+
+@inline
+priv fn weight(alpha: u32) -> u32 { alpha + (alpha >> 7) }
+
+priv fn fill(mut row: [u32], color: u32) {
+    let a = weight(color >> 24)
+    if a == 256 { std.slice.fill(mut row, color); return }
+    for i in 0..row.len() { row[i] = over(row[i], color & 0xff00ff, color >> 8 & 0xff, a) }
+}
+
+/// Paints one part of a scene. `out` holds its rows, and nothing else.
+pub fn paint(s: omacalc.scene.Scene, a: omacalc.scene.Area, mut out: Vec<u32>) {
+    let wide = (a.x1 - a.x0).to_u64()
+    let room = wide * (a.y1 - a.y0).to_u64()
+    out.clear()
+    out.reserve(room)
+    // The window has no holes, whatever the theme says.
+    for _ in 0..room { out.push(s.page | 0xff00_0000) }
+    for f in s.flats {
+        let r = f.area.and(a)
+        if r.empty() { continue }
+        for y in r.y0..r.y1 {
+            let at = (y - a.y0).to_u64() * wide
+            fill(mut out.slice_mut(at + (r.x0 - a.x0).to_u64(), at + (r.x1 - a.x0).to_u64()), f.color)
+        }
+    }
+    for t in s.stamps {
+        let m = s.masks.list[t.mask.to_u64()]
+        let r = omacalc.scene.Area { x0: t.x, y0: t.y, x1: t.x + m.w, y1: t.y + m.h }.and(a)
+        if r.empty() { continue }
+        let full = weight(t.color >> 24)
+        let rb = t.color & 0xff00ff
+        let g = t.color >> 8 & 0xff
+        let n = (r.x1 - r.x0).to_u64()
+        for y in r.y0..r.y1 {
+            let line = if t.flip & 2 == 0 { y - t.y } else { m.h - 1 - y + t.y }
+            let from = m.start.to_u64() + (line * m.w).to_u64()
+            let mask = s.masks.bytes.view_of()[from..from + m.w.to_u64()]
+            let at = (y - a.y0).to_u64() * wide + (r.x0 - a.x0).to_u64()
+            let row = out.slice_mut(at, at + n)
+            let first = (r.x0 - t.x).to_u64()
+            for i in 0..n {
+                let v = mask[if t.flip & 1 == 0 { first + i } else { m.w.to_u64() - 1 - first - i }].to_u32()
+                if v != 0 { row[i] = over(row[i], rb, g, weight(v) * full >> 8) }
+            }
+        }
+    }
+}

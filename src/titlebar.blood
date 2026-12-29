@@ -1,0 +1,98 @@
+/// The title bar, for desktops whose compositor leaves it to the programs: GNOME, mostly.
+namespace omacalc.titlebar
+
+@derive(Copy, Eq)
+enum Part { None, Minimize, Maximize, Close }
+
+/// What a press or a release on the bar asks for.
+@derive(Copy, Eq)
+pub enum Wish { Nothing, Move, Menu, Minimize, Maximize, Close }
+
+pub struct Titlebar {
+    pub scene: omacalc.scene.Scene = omacalc.scene.Scene.new(),
+    pub dirty: bool = true,
+    priv w: f64 = 0.0,
+    priv over: Part = .None,
+    priv held: Part = .None,
+    priv pressed: i64 = 0,
+    priv at: (f64, f64),
+}
+
+pub fn Titlebar.new() -> Titlebar { Titlebar { at: (0.0, 0.0) } }
+
+priv const HIGH: f64 = 36.0
+priv const WIDE: f64 = 40.0
+
+priv fn Titlebar.part(b: Titlebar, x: f64, y: f64) -> Part {
+    if x < 0.0 || y < 0.0 || x >= b.w || y >= HIGH { return .None }
+    let n = ((b.w - x) / WIDE).to_i32()
+    if n == 0 { .Close } else if n == 1 { .Maximize } else if n == 2 { .Minimize } else { .None }
+}
+
+pub fn Titlebar.motion(mut b: Titlebar, x: f64, y: f64) {
+    let p = b.part(x, y)
+    if p != b.over { b.over = p; b.dirty = true }
+}
+pub fn Titlebar.leave(mut b: Titlebar) {
+    if b.over != .None || b.held != .None { b.dirty = true }
+    b.over = .None
+    b.held = .None
+}
+
+pub fn Titlebar.press(mut b: Titlebar, x: f64, y: f64, by: omacalc.wayland.Press, now: i64) -> Wish {
+    b.motion(x, y)
+    if by == .Right { return .Menu }
+    b.dirty = true
+    b.held = b.over
+    if b.held != .None { return .Nothing }
+    let twice = b.pressed != 0 && now - b.pressed <= 400 && (x - b.at.0).abs() < 8.0 && (y - b.at.1).abs() < 8.0
+    b.pressed = if twice { 0 } else { now }
+    b.at = (x, y)
+    if twice { .Maximize } else { .Move }
+}
+
+pub fn Titlebar.release(mut b: Titlebar) -> Wish {
+    let p = b.held
+    b.held = .None
+    b.dirty = true
+    if p != b.over { return .Nothing }
+    match p { .None => .Nothing, .Minimize => .Minimize, .Maximize => .Maximize, .Close => .Close }
+}
+
+pub fn Titlebar.draw(mut b: Titlebar, t: omacalc.theme.Theme, title: str, w: i32, scale: f64, active: bool, maximized: bool) {
+    b.dirty = false
+    b.w = w.to_f64()
+    let s = std.mem.replace(mut b.scene, omacalc.scene.Scene.new())
+    s.begin(w, HIGH.to_i32(), scale, omacalc.theme.mix(t.page, t.ink, 0.05))
+    let ink = if active { t.ink } else { omacalc.theme.mix(t.page, t.ink, 0.5) }
+    s.part()
+    let line = s.area(0.0, HIGH - 1.0, b.w, 1.0)
+    s.fill(line, omacalc.theme.mix(t.page, t.ink, 0.16))
+    s.part()
+    let text = omacalc.text.line(title, 13)
+    // In the middle, unless the buttons are there.
+    let x = std.num.min((b.w - text.width) / 2.0, b.w - WIDE * 3.0 - 8.0 - text.width).floor()
+    if x >= 8.0 { s.text(text, x, 22.0, ink) }
+    let i = 0.0
+    for p in [Part.Close, Part.Maximize, Part.Minimize] {
+        let x = b.w - WIDE * (i + 1.0)
+        i += 1.0
+        s.part()
+        if b.over == p {
+            let a = s.area(x + 4.0, 4.0, WIDE - 8.0, HIGH - 9.0)
+            s.round(a, 6.0 * scale, omacalc.theme.mix(t.page, t.ink, if b.held == p { 0.25 } else { 0.16 }))
+        }
+        let cx = x + WIDE / 2.0
+        let cy = HIGH / 2.0 - 0.5
+        let box = [(cx - 5.0, cy - 4.5), (cx - 3.0, cy - 5.5), (cx - 5.0, cy - 3.5)]
+        match p {
+            .Close => s.cross(cx - 6.0, cy - 5.5, 12.0, ink),
+            .Maximize => if maximized {
+                s.outline(box[1].0, box[1].1, 8.0, ink)
+                s.outline(box[2].0, box[2].1, 8.0, ink)
+            } else { s.outline(box[0].0, box[0].1, 10.0, ink) },
+            _ => { let a = s.area(cx - 5.0, cy + 2.5, 10.0, 1.0); s.fill(a, ink) },
+        }
+    }
+    b.scene = move s
+}

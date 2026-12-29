@@ -1,0 +1,42 @@
+namespace omacalc.theme
+
+test "reads the current omarchy theme" {
+    let t = Theme {}
+    t.read("mode = \"light\" # inline comment\nbackground = \"#fefefe\"\nforeground = '#101010' # text\naccent = #112233 # bare\n")
+    assert !t.dark
+    assert t.page == 0xfffefefe
+    assert t.ink == 0xff101010
+    // A bad colour gives way to the default one.
+    t.read("background = nope\nforeground = \"#101010\"\nmode = light")
+    assert t.page == 0xffffffff
+    assert t.ink == 0xff101010
+}
+
+test "a background decides when no mode does" {
+    let t = Theme {}
+    t.read("background = '#fafafa'")
+    assert !t.dark
+    assert t.ink == 0xff222324
+    // Without a theme, what the last one decided stays.
+    t.read("")
+    assert t.page == 0xffffffff
+    t.dark = true
+    t.read("")
+    assert t.page == 0xff101010
+}
+
+test "colors are those of qt" {
+    assert color("#abc") == .Some(0xffaabbcc)
+    assert color("#80abcdef") == .Some(0x80abcdef)
+    assert color("#123456789") == .Some(0xff124578)
+    assert color("#111122223333") == .Some(0xff112233)
+    assert color("Dark Olive\tGreen") == .Some(0xff556b2f)
+    assert color("yellowgreen") == .Some(0xff9acd32)
+    assert color("transparent") == .Some(0)
+    for bad in ["", "#", "#12", "#12345", "#ggg", "ff0000", "re", "red ff0000", "nope", "f0f8ff"] { assert color(bad).is_none() }
+}
+
+test "mixes" {
+    assert mix(0xff101010, 0xffeeeeee, 0.05) == 0xff1b1b1b
+    assert mix(0xffffffff, 0xff000000, 0.5) == 0xff808080
+}

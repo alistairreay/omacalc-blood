@@ -1,0 +1,117 @@
+/// The colours: Omarchy's current theme, or a dark or light pair of its own.
+namespace omacalc.theme
+
+pub struct Theme {
+    /// What the desktop prefers, until a theme says otherwise.
+    pub dark: bool = true,
+    pub page: u32 = 0xff10_1010,
+    pub ink: u32 = 0xffee_eeee,
+}
+
+/// Takes over what the theme's colors.toml says. Empty for no theme: the last one may still have
+/// decided between dark and light.
+pub fn Theme.read(mut t: Theme, toml: str) {
+    let mode = ""
+    let page: Option<u32> = .None
+    let ink: Option<u32> = .None
+    for line in toml.split("\n") {
+        let line = omacalc.locale.trim(line)
+        if line.is_empty() || line.starts_with("#") { continue }
+        let at = std.bytes.find_byte(line, 0, line.len(), '=')
+        if at == line.len() { continue }
+        let value = unquoted(without_comment(omacalc.locale.trim(line[at + 1..].clone())))
+        match omacalc.locale.trim(line[0..at].clone()) {
+            "mode" => mode = value,
+            "background" => if color(value) is .Some(c) { page = .Some(c) },
+            "foreground" => if color(value) is .Some(c) { ink = .Some(c) },
+            _ => {},
+        }
+    }
+    if mode == "dark" { t.dark = true }
+    else if mode == "light" { t.dark = false }
+    else if page is .Some(c) {
+        let light = 0.299 * (c >> 16 & 255).to_f64() + 0.587 * (c >> 8 & 255).to_f64() + 0.114 * (c & 255).to_f64()
+        t.dark = light / 255.0 < 0.5
+    }
+    t.page = page ?? (if t.dark { 0xff10_1010 } else { 0xffff_ffff })
+    t.ink = ink ?? (if t.dark { 0xffee_eeee } else { 0xff22_2324 })
+}
+
+/// A # that a value starts with belongs to a colour, and so does one in quotes.
+priv fn without_comment(value: str) -> str {
+    let quote: u8 = 0
+    let escaped = false
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if escaped { escaped = false }
+        else if quote == '"' && c == '\\' { escaped = true }
+        else if quote != 0 { if c == quote { quote = 0 } }
+        else if c == '"' || c == '\'' { quote = c }
+        else if c == '#' && i > 0 { return omacalc.locale.trim(value[0..i].clone()) }
+    }
+    value.clone()
+}
+
+priv fn unquoted(value: str) -> str {
+    let n = value.len()
+    if n < 2 { return value.clone() }
+    let c = value.byte(0)
+    if (c == '"' || c == '\'') && value.byte(n - 1) == c { value[1..n - 1].clone() } else { value.clone() }
+}
+
+/// A colour as Qt reads it: #rgb, #rrggbb, #aarrggbb, #rrrgggbbb, #rrrrggggbbbb, or a name of CSS.
+pub fn color(text: str) -> Option<u32> {
+    let d: [u8] = text
+    if d.len() == 0 { return .None }
+    if d[0] != '#' { return named(d) }
+    let n = d.len() - 1
+    if n == 8 {
+        let a = hex(d[1..3])?
+        return .Some(hex(d[3..9])? | a << 24)
+    }
+    if n != 3 && n != 6 && n != 9 && n != 12 { return .None }
+    let out: u32 = 0xff
+    for i in 0u64..3u64 {
+        let v = hex(d[1 + i * n / 3..1 + (i + 1) * n / 3])?
+        out = out << 8 | (match n { 3 => v * 17, 6 => v, 9 => v >> 4, _ => v >> 8 })
+    }
+    .Some(out)
+}
+
+priv fn hex(d: [u8]) -> Option<u32> {
+    let v: u32 = 0
+    for b in d {
+        let c = b | 32
+        if b >= '0' && b <= '9' { v = v << 4 | (b - '0').to_u32() }
+        else if c >= 'a' && c <= 'f' { v = v << 4 | (c - 'a' + 10).to_u32() }
+        else { return .None }
+    }
+    .Some(v)
+}
+
+priv fn named(d: [u8]) -> Option<u32> {
+    let name = std.bytes.Bytes.new()
+    name.push_byte(' ')
+    for b in d { if b != ' ' && b != '\t' { name.push_byte(if b >= 'A' && b <= 'Z' { b | 32 } else { b }) } }
+    if std.bytes.eq(name.view_of(), " transparent") { return .Some(0) }
+    // Between the names lie numbers, and those are no names.
+    if name.len() < 4 || name.byte(1) < 'a' { return .None }
+    name.push_byte(' ')
+    let all: [u8] = NAMES
+    let at = std.bytes.find(all, 0, all.len(), name.view_of()) + name.len()
+    if at + 6 > all.len() { return .None }
+    .Some(hex(all[at..at + 6])? | 0xff00_0000)
+}
+
+/// Between two colours; `amount` is how much of the second.
+pub fn mix(base: u32, tint: u32, amount: f64) -> u32 {
+    let out: u32 = 0xff
+    for shift in [16u32, 8u32, 0u32] {
+        let from = (base >> shift & 255).to_f64()
+        out = out << 8 | (from + ((tint >> shift & 255).to_f64() - from) * amount + 0.5).to_u32()
+    }
+    out
+}
+
+/// The names of CSS.
+priv const NAMES: str = " aliceblue f0f8ff antiquewhite faebd7 aqua 00ffff aquamarine 7fffd4 azure f0ffff beige f5f5dc bisque ffe4c4 black 000000 blanchedalmond ffebcd blue 0000ff blueviolet 8a2be2 brown a52a2a burlywood deb887 cadetblue 5f9ea0 chartreuse 7fff00 chocolate d2691e coral ff7f50 cornflowerblue 6495ed cornsilk fff8dc crimson dc143c cyan 00ffff darkblue 00008b darkcyan 008b8b darkgoldenrod b8860b darkgray a9a9a9 darkgreen 006400 darkgrey a9a9a9 darkkhaki bdb76b darkmagenta 8b008b darkolivegreen 556b2f darkorange ff8c00 darkorchid 9932cc darkred 8b0000 darksalmon e9967a darkseagreen 8fbc8f darkslateblue 483d8b darkslategray 2f4f4f darkslategrey 2f4f4f darkturquoise 00ced1 darkviolet 9400d3 deeppink ff1493 deepskyblue 00bfff dimgray 696969 dimgrey 696969 dodgerblue 1e90ff firebrick b22222 floralwhite fffaf0 forestgreen 228b22 fuchsia ff00ff gainsboro dcdcdc ghostwhite f8f8ff gold ffd700 goldenrod daa520 gray 808080 green 008000 greenyellow adff2f grey 808080 honeydew f0fff0 hotpink ff69b4 indianred cd5c5c indigo 4b0082 ivory fffff0 khaki f0e68c lavender e6e6fa lavenderblush fff0f5 lawngreen 7cfc00 lemonchiffon fffacd lightblue add8e6 lightcoral f08080 lightcyan e0ffff lightgoldenrodyellow fafad2 lightgray d3d3d3 lightgreen 90ee90 lightgrey d3d3d3 lightpink ffb6c1 lightsalmon ffa07a lightseagreen 20b2aa lightskyblue 87cefa lightslategray 778899 lightslategrey 778899 lightsteelblue b0c4de lightyellow ffffe0 lime 00ff00 limegreen 32cd32 linen faf0e6 magenta ff00ff maroon 800000 mediumaquamarine 66cdaa mediumblue 0000cd mediumorchid ba55d3 mediumpurple 9370db mediumseagreen 3cb371 mediumslateblue 7b68ee mediumspringgreen 00fa9a mediumturquoise 48d1cc mediumvioletred c71585 midnightblue 191970 mintcream f5fffa mistyrose ffe4e1 moccasin ffe4b5 navajowhite ffdead navy 000080 oldlace fdf5e6 olive 808000 olivedrab 6b8e23 orange ffa500 orangered ff4500 orchid da70d6 palegoldenrod eee8aa palegreen 98fb98 paleturquoise afeeee palevioletred db7093 papayawhip ffefd5 peachpuff ffdab9 peru cd853f pink ffc0cb plum dda0dd powderblue b0e0e6 purple 800080 red ff0000 rosybrown bc8f8f royalblue 4169e1 saddlebrown 8b4513 salmon fa8072 sandybrown f4a460 seagreen 2e8b57 seashell fff5ee sienna a0522d silver c0c0c0 skyblue 87ceeb slateblue 6a5acd slategray 708090 slategrey 708090 snow fffafa springgreen 00ff7f steelblue 4682b4 tan d2b48c teal 008080 thistle d8bfd8 tomato ff6347 turquoise 40e0d0 violet ee82ee wheat f5deb3 white ffffff whitesmoke f5f5f5 yellow ffff00 yellowgreen 9acd32 "

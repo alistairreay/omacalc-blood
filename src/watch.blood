@@ -1,0 +1,45 @@
+/// Follows files that may come, go, or be replaced along with the directories they are in:
+/// Omarchy's current theme, and the language picked in it.
+namespace omacalc.watch
+
+// Written, attributes changed, moved, made, deleted; itself moved or deleted.
+priv const ANYTHING: u32 = 0xfce
+priv const QUIET: i64 = 80
+
+pub struct Watch {
+    pub fd: i32 = -1,
+    /// When to read the file again; 0 for not.
+    pub due: i64 = 0,
+}
+
+/// Watches the last `few` of the names on a path: the file, and directories that may be replaced.
+/// Where none of them exists yet, what is there of the way to them. Everything is watched anew
+/// each time, since what the names lead to may be something else now. Read the file after this,
+/// not before, so that no change falls in between.
+pub fn Watch.aim(mut w: Watch, path: str, few: u64) needs { omacalc.sys.Sys } {
+    let old = w.fd
+    w.fd = omacalc.sys.Sys.inotify_init1(omacalc.sys.O_CLOEXEC | omacalc.sys.O_NONBLOCK) catch { std.os.Errno { .. } => -1i32 }
+    if old >= 0 { let _ = omacalc.sys.Sys.close(old) }
+    if w.fd < 0 { return }
+    let end = path.len()
+    let found = false
+    let n: u64 = 0
+    while end > 0 && (n < few || !found) {
+        if w.add(path[0..end].clone()) { found = true }
+        n += 1
+        while end > 0 && path.byte(end - 1) != '/' { end -= 1 }
+        if end > 0 { end -= 1 }
+    }
+}
+
+priv fn Watch.add(w: Watch, path: str) -> bool needs { omacalc.sys.Sys } {
+    let id = omacalc.sys.Sys.inotify_add_watch(w.fd, "$path\0", ANYTHING) catch { std.os.Errno { .. } => -1i32 }
+    id >= 0
+}
+
+/// Call when `fd` is readable. A theme switch replaces several files, or the whole directory, or
+/// the symlink to it; what counts is when that has been quiet for a moment.
+pub fn Watch.notice(mut w: Watch, now: i64) needs { omacalc.sys.Sys } {
+    let b: [u8; 4096] = [0; 4096]
+    while omacalc.sys.Sys.read(w.fd, mut b) > 0 { w.due = now + QUIET }
+}

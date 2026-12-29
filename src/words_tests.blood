@@ -1,0 +1,23 @@
+namespace omacalc.words
+
+fn says(file: str, word: Word) -> str { Words.in_language(language_in(file)).get(word) }
+
+test "shows error in the omarchy language" {
+    assert says("da\n", .Error) == "Fejl"
+    assert says("da\nde\n", .Calculator) == "Lommeregner"
+    assert says("", .Error) == "Error"
+    assert says("en\n", .AllClear) == "All clear"
+}
+
+test "falls back to the base language and to english" {
+    assert says("de-AT\n", .Error) == "Fehler"
+    assert says("pt-BR", .Error) == "Erro"
+    for odd in ["Danish", "da_DK", "da-", "da-DKK", "../da", "d", "dadk", "xx"] { assert says(odd, .Error) == "Error" }
+}
+
+test "every catalog is whole" {
+    for code in ["ar", "bg", "bn", "ca", "cs", "da", "de", "el", "zh-CN", "zh-TW", "vi", "uk"] {
+        let w = Words.in_language(code)
+        assert w.get(.Equals) != "" && w.get(.Add) != "Add"
+    }
+}

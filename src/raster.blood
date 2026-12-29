@@ -1,0 +1,295 @@
+/// Coverage masks: letters, rounded corners and the backspace icon as bytes, one for each pixel.
+namespace omacalc.raster
+
+@derive(Copy)
+pub struct Mask {
+    pub start: u32,
+    pub w: i32,
+    pub h: i32,
+    /// From the place it is drawn at to its upper left pixel.
+    pub left: i32,
+    pub top: i32,
+}
+
+/// Masks that were drawn, by what they show. `bytes` holds the pixels of all.
+pub struct Masks {
+    priv known: Map<u64, u32> = Map.new(),
+    pub list: Vec<Mask> = [],
+    pub bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Counts the times they were all forgotten.
+    pub generation: u32 = 0,
+    priv cells: Vec<f32> = [],
+}
+
+pub fn Masks.new() -> Masks { Masks {} }
+
+/// Forgets everything, and gives the memory back.
+pub fn Masks.clear(mut m: Masks) {
+    m.known = Map.new()
+    m.list = []
+    m.bytes = std.bytes.Bytes.new()
+    m.cells = []
+    m.generation += 1
+}
+
+priv fn Masks.keep(mut m: Masks, key: u64, mask: Mask) -> u32 {
+    let n = m.list.len().to_u32()
+    m.list.push(mask)
+    let _ = m.known.insert(key, n)
+    n
+}
+
+// ---- outlines
+
+/// Reads the points of a glyph.
+struct Reader { at: u64, x: i32 = 0, y: i32 = 0 }
+
+@inline
+priv fn Reader.number(mut r: Reader) -> i32 {
+    let v = omacalc.letters.OUTLINES[r.at].to_i32()
+    r.at += 1
+    if v < 128 { return v }
+    let low = omacalc.letters.OUTLINES[r.at].to_i32()
+    r.at += 1
+    (v & 127) << 8 | low
+}
+@inline
+priv fn unzigzag(v: i32) -> i32 { if v & 1 == 0 { v >> 1 } else { -((v + 1) >> 1) } }
+
+/// Moves to the next point; true when it lies on the curve.
+@inline
+priv fn Reader.point(mut r: Reader) -> bool {
+    let v = r.number()
+    r.x += unzigzag(v >> 1)
+    r.y += unzigzag(r.number())
+    v & 1 != 0
+}
+
+priv fn reader(glyph: u64) -> Reader { Reader { at: omacalc.letters.STARTS[glyph].to_u64() } }
+
+/// Collects an outline as signed area for each pixel (the method of font-rs): each edge adds its
+/// share to the pixels it crosses, and a running sum along the row then gives the coverage.
+struct Pen { cells: Vec<f32>, w: i32, h: i32, x: f32 = 0.0, y: f32 = 0.0 }
+
+@inline
+priv fn Pen.add(mut p: Pen, x: i32, y: i32, v: f32) { if x >= 0 && x < p.w { p.cells[(y * p.w + x).to_u64()] += v } }
+
+priv fn Pen.line(mut p: Pen, bx: f32, by: f32) {
+    let ax = p.x
+    let ay = p.y
+    p.x = bx
+    p.y = by
+    if ay == by { return }
+    let down = ay < by
+    let sign: f32 = if down { 1.0 } else { -1.0 }
+    let (x0, y0, x1, y1) = if down { (ax, ay, bx, by) } else { (bx, by, ax, ay) }
+    let slope = (x1 - x0) / (y1 - y0)
+    let x = if y0 < 0.0 { x0 - y0 * slope } else { x0 }
+    let first = std.num.max(0.0, y0).to_i32()
+    let last = std.num.min(p.h.to_f32(), y1.ceil()).to_i32()
+    for row in first..last {
+        let dy = std.num.min((row + 1).to_f32(), y1) - std.num.max(row.to_f32(), y0)
+        let next = x + slope * dy
+        let d = dy * sign
+        let l = std.num.min(x, next)
+        let r = std.num.max(x, next)
+        let lf = l.floor()
+        let rc = r.ceil()
+        let li = lf.to_i32()
+        let ri = rc.to_i32()
+        if ri <= li + 1 {
+            let m = 0.5 * (x + next) - lf
+            p.add(li, row, d - d * m)
+            p.add(li + 1, row, d * m)
+        } else {
+            let s = 1.0 / (r - l)
+            let f = l - lf
+            let a0 = 0.5 * s * (1.0 - f) * (1.0 - f)
+            let e = r - rc + 1.0
+            let am = 0.5 * s * e * e
+            p.add(li, row, d * a0)
+            if ri == li + 2 {
+                p.add(li + 1, row, d * (1.0 - a0 - am))
+            } else {
+                let a1 = s * (1.5 - f)
+                p.add(li + 1, row, d * (a1 - a0))
+                for xi in li + 2..ri - 1 { p.add(xi, row, d * s) }
+                let a2 = a1 + (ri - li - 3).to_f32() * s
+                p.add(ri - 1, row, d * (1.0 - a2 - am))
+            }
+            p.add(ri, row, d * am)
+        }
+        x = next
+    }
+}
+
+priv fn Pen.curve(mut p: Pen, cx: f32, cy: f32, ex: f32, ey: f32) {
+    let ax = p.x
+    let ay = p.y
+    // As many pieces as keep the flat ones within a tenth of a pixel of the curve.
+    let bend = std.num.max((ax - 2.0 * cx + ex).abs(), (ay - 2.0 * cy + ey).abs())
+    let n = 1 + (bend * 2.5).sqrt().to_i32()
+    for i in 1..n + 1 {
+        let t = i.to_f32() / n.to_f32()
+        let u = 1.0 - t
+        p.line(u * u * ax + 2.0 * u * t * cx + t * t * ex, u * u * ay + 2.0 * u * t * cy + t * t * ey)
+    }
+}
+
+/// The mask of a glyph of `size` pixels, `right` quarters and `down` 64ths of a pixel past whole
+/// ones.
+pub fn Masks.glyph(mut m: Masks, glyph: u8, size: f64, right: i32, down: i32) -> u32 {
+    let units = (size * 64.0 + 0.5).to_u64()
+    let key = glyph.to_u64() | right.to_u64() << 8 | down.to_u64() << 10 | units << 16
+    if m.known.lookup(key) is .Some(n) { return n }
+    let k = (size / 1000.0).to_f32()
+    let r = reader(glyph.to_u64())
+    let contours = r.number()
+    let from = r.at
+    // The points that are not on the curve lie outside it at most: good enough for its bounds.
+    let x0: i32 = 1 << 20
+    let y0 = x0
+    let x1 = -x0
+    let y1 = -x0
+    for _ in 0..contours {
+        for _ in 0..r.number() {
+            let _ = r.point()
+            x0 = std.num.min(x0, r.x)
+            x1 = std.num.max(x1, r.x)
+            y0 = std.num.min(y0, r.y)
+            y1 = std.num.max(y1, r.y)
+        }
+    }
+    let start = m.bytes.len().to_u32()
+    if contours == 0 { return m.keep(key, Mask { start, w: 0, h: 0, left: 0, top: 0 }) }
+    let dx = right.to_f32() / 4.0
+    let dy = down.to_f32() / 64.0
+    let left = (x0.to_f32() * k + dx).floor().to_i32()
+    let top = (dy - y1.to_f32() * k).floor().to_i32()
+    let w = (x1.to_f32() * k + dx).ceil().to_i32() - left
+    let h = (dy - y0.to_f32() * k).ceil().to_i32() - top
+    // Two columns more than the picture: an edge also reaches the pixel after it.
+    let p = Pen { cells: std.mem.replace(mut m.cells, []), w: w + 2, h }
+    p.cells.clear()
+    p.cells.reserve(((w + 2) * h).to_u64())
+    for _ in 0..(w + 2) * h { p.cells.push(0.0) }
+    let ox = dx - left.to_f32()
+    let oy = dy - top.to_f32()
+    r = Reader { at: from }
+    for _ in 0..contours {
+        let count = r.number()
+        let points: Vec<(f32, f32, bool)> = Vec.with_capacity(count.to_u64())
+        for _ in 0..count {
+            let on = r.point()
+            points.push((ox + r.x.to_f32() * k, oy - r.y.to_f32() * k, on))
+        }
+        let n = points.len()
+        // Begins at a point on the curve, or halfway between two that are not.
+        let first: u64 = 0
+        while first < n && !points[first].2 { first += 1 }
+        let (bx, by) = if first < n { (points[first].0, points[first].1) } else {
+            first = n - 1
+            ((points[n - 1].0 + points[0].0) / 2.0, (points[n - 1].1 + points[0].1) / 2.0)
+        }
+        p.x = bx
+        p.y = by
+        let bend: Option<(f32, f32)> = .None
+        for i in 1..n + 1 {
+            let (x, y, on) = points[(first + i) % n]
+            if bend is .Some(c) {
+                if on { p.curve(c.0, c.1, x, y); bend = .None } else { p.curve(c.0, c.1, (c.0 + x) / 2.0, (c.1 + y) / 2.0); bend = .Some((x, y)) }
+            } else if on { p.line(x, y) } else { bend = .Some((x, y)) }
+        }
+        if bend is .Some(c) { p.curve(c.0, c.1, bx, by) }
+        p.line(bx, by)
+    }
+    m.bytes.reserve((w * h).to_u64())
+    for row in 0..h {
+        let sum: f32 = 0.0
+        let at = (row * (w + 2)).to_u64()
+        for x in 0..w.to_u64() {
+            sum += p.cells[at + x]
+            m.bytes.push_byte((std.num.min(sum.abs(), 1.0) * 255.0 + 0.5).to_u8())
+        }
+    }
+    m.cells = move p.cells
+    m.keep(key, Mask { start, w, h, left, top })
+}
+
+// ---- other shapes
+
+@inline
+priv fn covered(v: f64) -> u8 { (std.num.clamp(v, 0.0, 1.0) * 255.0 + 0.5).to_u8() }
+
+/// The upper left quarter of a disc of that radius.
+pub fn Masks.corner(mut m: Masks, radius: f64) -> u32 {
+    let key = 1u64 << 62 | (radius * 64.0 + 0.5).to_u64()
+    if m.known.lookup(key) is .Some(n) { return n }
+    let start = m.bytes.len().to_u32()
+    let w = radius.ceil().to_i32()
+    for y in 0..w {
+        for x in 0..w {
+            let dx = std.num.max(radius - x.to_f64() - 0.5, 0.0)
+            let dy = std.num.max(radius - y.to_f64() - 0.5, 0.0)
+            m.bytes.push_byte(covered(radius + 0.5 - (dx * dx + dy * dy).sqrt()))
+        }
+    }
+    m.keep(key, Mask { start, w, h: w, left: 0, top: 0 })
+}
+
+/// Squared distance from a point to the line between two others.
+@inline
+priv fn distance(px: f64, py: f64, ax: f64, ay: f64, bx: f64, by: f64) -> f64 {
+    let dx = bx - ax
+    let dy = by - ay
+    let t = std.num.clamp(((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy), 0.0, 1.0)
+    let ex = px - ax - t * dx
+    let ey = py - ay - t * dy
+    ex * ex + ey * ey
+}
+
+/// The backspace icon, `wide` by `high` in the interface's pixels: a key cap whose left edge comes
+/// to a point, and a cross in it.
+pub fn Masks.backspace(mut m: Masks, wide: f64, high: f64, scale: f64) -> u32 {
+    let notch = wide * 0.28
+    let cx = notch + (wide - notch) * 0.435
+    let cy = high / 2.0
+    let arm = high * 0.18
+    let r = wide - 1.0
+    let b = high - 1.0
+    m.strokes(1, wide, high, scale, std.num.max(1.4, wide * 0.07), [
+        notch, 1.0, r, 1.0, r, 1.0, r, b, r, b, notch, b, notch, b, 1.0, cy, 1.0, cy, notch, 1.0,
+        cx - arm, cy - arm, cx + arm, cy + arm, cx + arm, cy - arm, cx - arm, cy + arm,
+    ])
+}
+
+/// The cross that closes a window.
+pub fn Masks.cross(mut m: Masks, size: f64, scale: f64) -> u32 {
+    let e = size - 1.0
+    m.strokes(2, size, size, scale, 1.3, [1.0, 1.0, e, e, e, 1.0, 1.0, e])
+}
+
+/// Lines with round ends, four numbers for each: all that lies near one of them.
+priv fn Masks.strokes(mut m: Masks, what: u64, wide: f64, high: f64, scale: f64, thick: f64, lines: [f64]) -> u32 {
+    let w = (wide * scale).ceil().to_i32()
+    let h = (high * scale).ceil().to_i32()
+    let key = 1u64 << 63 | what << 48 | w.to_u64() << 24 | h.to_u64()
+    if m.known.lookup(key) is .Some(n) { return n }
+    let start = m.bytes.len().to_u32()
+    for y in 0..h {
+        for x in 0..w {
+            // A look at each quarter of the pixel: where two lines meet, one is not enough.
+            let sum = 0.0
+            for (qx, qy) in [(0.25f64, 0.25f64), (0.75f64, 0.25f64), (0.25f64, 0.75f64), (0.75f64, 0.75f64)] {
+                let best = 1e9
+                for i in 0..lines.len() / 4 {
+                    let d = distance((x.to_f64() + qx) / scale, (y.to_f64() + qy) / scale, lines[i * 4], lines[i * 4 + 1], lines[i * 4 + 2], lines[i * 4 + 3])
+                    best = std.num.min(best, d)
+                }
+                sum += std.num.clamp((thick / 2.0 - best.sqrt()) * scale * 2.0 + 0.5, 0.0, 1.0)
+            }
+            m.bytes.push_byte(covered(sum / 4.0))
+        }
+    }
+    m.keep(key, Mask { start, w, h, left: 0, top: 0 })
+}

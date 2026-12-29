@@ -1,2 +1,236 @@
+/// The program: its options, and the loop that waits for everything at once.
 namespace omacalc
-pub fn main() -> u8 { 0 }
+
+priv const VERSION: str = "0.1.0"
+
+priv const HELP: str = "Usage: omacalc [options]
+A calculator for Omarchy
+
+Options:
+  -h, --help      Shows this.
+  -v, --version   Shows the version.
+  --renderer <r>  Who draws: software or gpu.
+"
+
+struct Options { renderer: str = "" }
+
+/// `.None` when there is nothing more to do; `code` says how that went.
+priv fn parse(args: Vec<str>, mut code: u8) -> Option<Options> needs { omacalc.sys.Sys } {
+    let o = Options {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        if a == "-h" || a == "--help" { let _ = omacalc.sys.Sys.write(1, HELP); return .None }
+        if a == "-v" || a == "--version" { let _ = omacalc.sys.Sys.write(1, "omacalc $VERSION\n"); return .None }
+        let renderer = if a.starts_with("--renderer=") { a[11..].clone() } else if a == "--renderer" && i < args.len() { i += 1; args[i - 1].clone() } else { "" }
+        if renderer != "software" && renderer != "gpu" {
+            let _ = omacalc.sys.Sys.write(2, "omacalc: can't make sense of '$a'; see --help\n")
+            code = 2
+            return .None
+        }
+        o.renderer = renderer
+    }
+    .Some(o)
+}
+
+priv fn env(name: str, fallback: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(name) ?? fallback.clone() }
+
+pub fn main() -> u8 {
+    provide { std.Unsafe } {
+        provide { omacalc.sys.Sys, omacalc.gpu.Gl, std.sys.SystemEnv } {
+            let code: u8 = 0
+            if parse(std.os.args(), mut code) is .Some(o) { run(o) } else { code }
+        }
+    }
+}
+
+/// A small processor is better off when the graphics processor draws. Elsewhere the driver would
+/// take ten times the memory of the whole program, to save a fraction of a millisecond.
+priv const PREFERS_GPU: bool = omacalc.sys.WORD == 4
+
+/// How long after the last change the memory for drawing is given back.
+priv const REST: i64 = 2000
+
+/// A key that is held down, and when it comes again.
+struct Held { code: u32, stroke: omacalc.keyboard.Stroke, at: i64 }
+
+@derive(Copy, Eq)
+enum Asked { Nothing, Copy, Paste, Quit }
+
+/// Works a key. Shortcuts are left to who can carry them out.
+priv fn stroke_on(mut f: omacalc.face.Face, s: omacalc.keyboard.Stroke) -> Asked {
+    if s.ctrl || s.logo {
+        if s.shift || s.other || s.ctrl && s.logo { return .Nothing }
+        return match s.sym { 'c' | 'C' => .Copy, 'v' | 'V' => .Paste, 'q' | 'Q' => if s.ctrl { .Quit } else { .Nothing }, _ => .Nothing }
+    }
+    if !s.other { let _ = f.key(s.sym, s.text) }
+    .Nothing
+}
+
+priv fn run(o: Options) -> u8 needs { omacalc.sys.Sys, omacalc.gpu.Gl, std.sys.Env } {
+    // Whoever pastes from here may be gone before it has read everything.
+    omacalc.sys.Sys.ignore_pipes()
+    let home = env("HOME", "/")
+    let runtime = env("XDG_RUNTIME_DIR", "/run/user/${omacalc.sys.Sys.geteuid()}")
+
+    let theme_watch = omacalc.watch.Watch {}
+    let words_watch = omacalc.watch.Watch {}
+    let language = omacalc.words.language_in(aim_and_read(mut words_watch, home, LANGUAGE))
+    let face = omacalc.face.Face.new(omacalc.calc.Calculator.new(omacalc.locale.Locale.of_session()), omacalc.words.Words.in_language(language))
+
+    let .Some(window) = omacalc.wayland.Window.open(
+        env("WAYLAND_DISPLAY", ""), runtime, env("WAYLAND_SOCKET", ""), env("XDG_ACTIVATION_TOKEN", ""), face.words.get(.Calculator), omacalc.face.LEAST,
+    ) else {
+        let _ = omacalc.sys.Sys.write(2, "omacalc: no Wayland compositor to show a window on\n")
+        return 1
+    }
+    window.home = home.clone()
+    window.keys.locale = env("LC_ALL", env("LC_CTYPE", env("LANG", "C")))
+    window.cursor_theme = env("XCURSOR_THEME", "default")
+    window.cursor_size = (std.num.parse_f64_bytes(env("XCURSOR_SIZE", "24")) catch { _ => 24.0 }).to_u32()
+    face.theme.read(aim_and_read(mut theme_watch, home, THEME))
+
+    let (wide, high) = omacalc.face.launch_size(1.0)
+    // Its size when the screen does not dictate one.
+    let own = (wide, high)
+    let scale: f64 = 1.0
+    let scene = omacalc.scene.Scene.new()
+    let bar = omacalc.titlebar.Titlebar.new()
+    let shown = false
+    let gpu_wanted = if o.renderer.is_empty() { PREFERS_GPU } else { o.renderer == "gpu" }
+    let held: Option<Held> = .None
+    let rest_at: i64 = 0
+    let running = true
+
+    while running && !window.broken {
+        let bar_dirty = bar.dirty && window.bar_height() > 0
+        if shown && !window.waiting && (face.dirty || bar_dirty) {
+            if bar_dirty { bar.draw(face.theme, face.words.get(.Calculator), wide, scale, window.active, window.maximized) }
+            if face.dirty { face.draw(mut scene, scale) }
+            window.present_bar(bar.scene, wide, high)
+            window.present(scene, wide, high)
+            rest_at = omacalc.sys.now_ms() + REST
+        }
+        window.flush()
+
+        // Wait for whatever comes first.
+        let until: i64 = 0
+        for at in [theme_watch.due, words_watch.due, rest_at, match held { .Some(h) => h.at, .None => 0 }] { if at > 0 && (until == 0 || at < until) { until = at } }
+        let wait: i32 = if until == 0 { -1 } else { std.num.clamp(until - omacalc.sys.now_ms(), 0, 60000).to_i32() }
+        if shown && !window.waiting && (face.dirty || bar.dirty && window.bar_height() > 0) || !window.events.is_empty() { wait = 0 }
+        let p: [omacalc.sys.PollFd; 4] = [readable(window.fd), readable(theme_watch.fd), readable(words_watch.fd), readable(window.paste_fd)]
+        let _ = omacalc.sys.Sys.poll(mut p, wait) catch { std.os.Errno { .. } => 0i32 }
+        let now = omacalc.sys.now_ms()
+
+        if p[0].revents != 0 { window.receive() }
+        if p[1].revents != 0 { theme_watch.notice(now) }
+        if p[2].revents != 0 { words_watch.notice(now) }
+        if p[3].revents != 0 { window.paste_ready() }
+        let asked: Asked = .Nothing
+        for e in std.mem.replace(mut window.events, []) {
+            match e {
+                .Configure { w, h } => {
+                    let old = (wide, high)
+                    wide = if w > 0 { w } else { own.0 }
+                    high = if h > 0 { h } else { own.1 }
+                    if window.floating() { own = (wide, high) }
+                    if !shown || old != (wide, high) { face.resize(wide, high) }
+                    shown = true
+                    bar.dirty = true
+                },
+                .Redraw => face.dirty = true,
+                .Scale { scale: s } => if s > 0.0 && s != scale { scale = s; face.dirty = true; bar.dirty = true },
+                .Close => running = false,
+                .Active { on } => bar.dirty = true,
+                .Motion { x, y } => face.hover(x, y),
+                .Leave => face.leave(),
+                .Button { down } => if down { face.press(omacalc.face.MOUSE, window.mouse.0, window.mouse.1) } else { face.release(omacalc.face.MOUSE, window.mouse.0, window.mouse.1) },
+                .TouchDown { id, x, y } => face.press(id, x, y),
+                .TouchMove { id, x, y } => face.drag(id, x, y),
+                .TouchUp { id } => face.lift(id),
+                .TouchCancel => face.cancel(),
+                .BarMotion { x, y } => bar.motion(x, y),
+                .BarLeave => bar.leave(),
+                .BarPress { x, y, by } => match bar.press(x, y, by, now) {
+                    .Move => window.start_move(),
+                    .Menu => window.menu(x, y),
+                    .Maximize => window.toggle_maximized(),
+                    _ => {},
+                },
+                .BarRelease => match bar.release() {
+                    .Minimize => window.minimize(),
+                    .Maximize => window.toggle_maximized(),
+                    .Close => running = false,
+                    _ => {},
+                },
+                .Key { code, stroke } => {
+                    asked = stroke_on(mut face, stroke)
+                    // A key that doesn't repeat leaves the one that does alone.
+                    if stroke.repeats && window.keys.rate > 0 { held = .Some(Held { code, stroke, at: now + window.keys.delay.to_i64() }) }
+                },
+                .KeyUp { code } => if held is .Some(h) { if h.code == code { held = .None } },
+                .KeyboardLeave => held = .None,
+                .Paste { text } => if face.calc.paste(text) { face.dirty = true },
+            }
+            if asked != .Nothing { running = running && serve(mut window, mut face, asked); asked = .Nothing }
+        }
+        if held is .Some(h) {
+            if now >= h.at {
+                let asked = stroke_on(mut face, h.stroke)
+                running = running && serve(mut window, mut face, asked)
+                held = .Some(Held { code: h.code, stroke: h.stroke, at: now + std.num.max(1000 / window.keys.rate.to_i64(), 1) })
+            }
+        }
+        if theme_watch.due != 0 && now >= theme_watch.due {
+            theme_watch.due = 0
+            face.theme.read(aim_and_read(mut theme_watch, home, THEME))
+            face.dirty = true
+            bar.dirty = true
+        }
+        if words_watch.due != 0 && now >= words_watch.due {
+            words_watch.due = 0
+            let now_in = omacalc.words.language_in(aim_and_read(mut words_watch, home, LANGUAGE))
+            if now_in != face.words.language {
+                face.words = omacalc.words.Words.in_language(now_in)
+                face.dirty = true
+                bar.dirty = true
+                window.title(face.words.get(.Calculator))
+            }
+        }
+        // The first frame does not wait for the driver.
+        if gpu_wanted && rest_at != 0 && !window.waiting {
+            gpu_wanted = false
+            let why = window.use_gpu()
+            if !why.is_empty() { let _ = omacalc.sys.Sys.write(2, "omacalc: drawing in software: $why\n") }
+        }
+        if rest_at != 0 && now >= rest_at {
+            rest_at = 0
+            window.rest()
+            omacalc.sys.Sys.trim()
+        }
+    }
+    if !window.error.is_empty() { let _ = omacalc.sys.Sys.write(2, "omacalc: the compositor refused: ${window.error}\n") }
+    if window.broken { 1 } else { 0 }
+}
+
+/// Files in the home directory that Omarchy changes.
+priv const THEME: str = ".local/state/omarchy/current/theme/colors.toml"
+priv const LANGUAGE: str = ".config/omarchy/language"
+
+priv fn aim_and_read(mut w: omacalc.watch.Watch, home: str, path: str) -> str needs { omacalc.sys.Sys } {
+    w.aim("$home/$path", if path == THEME { 3 } else { 2 })
+    omacalc.sys.read_text("$home/$path")
+}
+
+/// Does what a shortcut asks for. False to quit.
+priv fn serve(mut w: omacalc.wayland.Window, mut f: omacalc.face.Face, asked: Asked) -> bool needs { omacalc.sys.Sys } {
+    match asked {
+        .Copy => w.copy_text(f.calc.plain(f.words.get(.Error))),
+        .Paste => w.paste(),
+        _ => {},
+    }
+    asked != .Quit
+}
+
+priv fn readable(fd: i32) -> omacalc.sys.PollFd { omacalc.sys.PollFd { fd, events: omacalc.sys.POLLIN, revents: 0 } }

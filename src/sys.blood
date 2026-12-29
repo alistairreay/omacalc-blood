@@ -1,0 +1,210 @@
+/// The operating system, as thin as it can be: descriptors are plain `i32`s, and memory that C
+/// has to find by its address lies in pages this file maps itself.
+namespace omacalc.sys
+
+pub const O_RDWR: i32 = 2
+pub const O_NONBLOCK: i32 = 0o4000
+pub const O_CLOEXEC: i32 = 0o2000000
+priv const AT_FDCWD: i32 = -100
+
+pub const POLLIN: i16 = 1
+pub const POLLOUT: i16 = 4
+pub const EINTR: i32 = 4
+pub const EAGAIN: i32 = 11
+priv const MSG_NOSIGNAL: i32 = 0x4000
+
+@derive(Copy)
+@repr(C)
+pub struct PollFd { pub fd: i32, pub events: i16, pub revents: i16 }
+
+/// `struct sockaddr_un`.
+@derive(Copy)
+@repr(C)
+struct UnixAddr { family: u16, path: [u8; 108] }
+
+@derive(Copy)
+@repr(C)
+pub struct FdPair { pub first: i32, pub second: i32 }
+
+pub extern service Sys {
+    priv fn openat(dir: i32, @ptr path: [u8], flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "openat"
+    fn close(fd: i32) -> i32 = "close"
+    priv fn read_c(fd: i32, mut buf: [u8]) -> std.ffi.CSsize fails { std.os.Errno } = "read"
+    priv fn write_c(fd: i32, buf: [u8]) -> std.ffi.CSsize fails { std.os.Errno } = "write"
+    priv fn send_c(fd: i32, buf: [u8], flags: i32) -> std.ffi.CSsize fails { std.os.Errno } = "send"
+    priv fn pwrite_c(fd: i32, @ptr words: [u32], bytes: std.ffi.CSize, at: i64) -> std.ffi.CSsize fails { std.os.Errno } = "pwrite64"
+    fn poll(mut fds: [PollFd], timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
+    priv fn mmap_c(hint: std.ffi.CSize, bytes: std.ffi.CSize, prot: i32, flags: i32, fd: i32, off: std.ffi.CSize) -> std.ffi.CSize = "mmap"
+    priv fn munmap_c(addr: std.ffi.CSize, bytes: std.ffi.CSize) -> i32 = "munmap"
+    priv fn copy_to_c(dst: std.ffi.CSize, @ptr src: [u8], n: std.ffi.CSize) -> std.ffi.CSize = "memcpy"
+    priv fn copy_from_c(@ptr mut dst: [u8], src: std.ffi.CSize, n: std.ffi.CSize) -> std.ffi.CSize = "memcpy"
+    priv fn strnlen_c(p: std.ffi.CSize, max: std.ffi.CSize) -> std.ffi.CSize = "strnlen"
+    priv fn memfd_create(@ptr name: [u8], flags: u32) -> i32 fails { std.os.Errno } = "memfd_create"
+    priv fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate64"
+    priv fn sendmsg_c(fd: i32, msg: std.ffi.CSize, flags: i32) -> std.ffi.CSsize fails { std.os.Errno } = "sendmsg"
+    priv fn recvmsg_c(fd: i32, msg: std.ffi.CSize, flags: i32) -> std.ffi.CSsize fails { std.os.Errno } = "recvmsg"
+    priv fn socket(domain: i32, ty: i32, proto: i32) -> i32 fails { std.os.Errno } = "socket"
+    priv fn socketpair_c(domain: i32, kind: i32, protocol: i32, mut fds: FdPair) -> i32 fails { std.os.Errno } = "socketpair"
+    priv fn connect_unix(fd: i32, addr: UnixAddr, len: u32) -> i32 fails { std.os.Errno } = "connect"
+    fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl"
+    fn geteuid() -> u32 = "geteuid"
+    fn getpid() -> i32 = "getpid"
+    priv fn signal_c(n: i32, handler: std.ffi.CSize) -> std.ffi.CSize = "signal"
+    fn setenv(@ptr name: [u8], @ptr value: [u8], over: i32) -> i32 = "setenv"
+    fn mallopt(param: i32, value: i32) -> i32 = "mallopt"
+    priv fn malloc_trim_c(pad: std.ffi.CSize) -> i32 = "malloc_trim"
+    fn inotify_init1(flags: i32) -> i32 fails { std.os.Errno } = "inotify_init1"
+    fn inotify_add_watch(fd: i32, @ptr path: [u8], mask: u32) -> i32 fails { std.os.Errno } = "inotify_add_watch"
+    priv fn getdents_c(fd: i32, mut buf: [u8]) -> std.ffi.CSsize fails { std.os.Errno } = "getdents64"
+    priv fn dlopen_c(@ptr path: [u8], flags: i32) -> std.ffi.CSize = "dlopen"
+    priv fn dlsym_c(lib: std.ffi.CSize, @ptr name: [u8]) -> std.ffi.CSize = "dlsym"
+    @indirect priv fn call_c(fp: u64, a: std.ffi.CSize, b: std.ffi.CSize, c: std.ffi.CSize, d: std.ffi.CSize, e: std.ffi.CSize, f: std.ffi.CSize, g: std.ffi.CSize) -> std.ffi.CSize
+}
+
+@inline
+pub fn size(v: u64) -> std.ffi.CSize { std.ffi.CSize.from_u64(v) }
+
+/// What a call answers, or -errno.
+pub fn Sys.read(fd: i32, mut buf: [u8]) -> i64 needs { Sys } { Sys.read_c(fd, mut buf).to_i64() catch { std.os.Errno { code } => 0i64 - code.to_i64() } }
+pub fn Sys.write(fd: i32, buf: [u8]) -> i64 needs { Sys } { Sys.write_c(fd, buf).to_i64() catch { std.os.Errno { code } => 0i64 - code.to_i64() } }
+pub fn Sys.send(fd: i32, buf: [u8]) -> i64 needs { Sys } { Sys.send_c(fd, buf, MSG_NOSIGNAL).to_i64() catch { std.os.Errno { code } => 0i64 - code.to_i64() } }
+pub fn Sys.sendmsg(fd: i32, msg: u64) -> i64 needs { Sys } { Sys.sendmsg_c(fd, size(msg), MSG_NOSIGNAL).to_i64() catch { std.os.Errno { code } => 0i64 - code.to_i64() } }
+/// Descriptors that come along are not passed on to other programs.
+pub fn Sys.recvmsg(fd: i32, msg: u64) -> i64 needs { Sys } { Sys.recvmsg_c(fd, size(msg), 0x4000_0000).to_i64() catch { std.os.Errno { code } => 0i64 - code.to_i64() } }
+pub fn Sys.pwrite(fd: i32, words: [u32], at: u64) needs { Sys } { let _ = Sys.pwrite_c(fd, words, size(words.len() * 4), at.to_i64()).to_i64() catch { std.os.Errno { .. } => 0i64 } }
+pub fn Sys.copy_to(dst: u64, src: [u8]) needs { Sys } { if src.len() > 0 { let _ = Sys.copy_to_c(size(dst), src, size(src.len())) } }
+pub fn Sys.copy_from(mut dst: [u8], src: u64) needs { Sys } { if dst.len() > 0 { let _ = Sys.copy_from_c(mut dst, size(src), size(dst.len())) } }
+pub fn Sys.munmap(addr: u64, bytes: u64) needs { Sys } { let _ = Sys.munmap_c(size(addr), size(bytes)) }
+pub fn Sys.trim() needs { Sys } { let _ = Sys.malloc_trim_c(size(0)) }
+/// Writing to someone who is gone is an error, not the end.
+pub fn Sys.ignore_pipes() needs { Sys } { let _ = Sys.signal_c(13, size(1)) }
+pub fn Sys.library(name: str) -> u64 needs { Sys } { Sys.dlopen_c("$name\0", 2).to_u64() }
+/// The address of a function in a library, or 0.
+pub fn Sys.function(lib: u64, name: str) -> u64 needs { Sys } { Sys.dlsym_c(size(lib), "$name\0").to_u64() }
+/// Calls any function that takes numbers and pointers, as many as it wants of these.
+pub fn Sys.call(fp: u64, a: u64 = 0, b: u64 = 0, c: u64 = 0, d: u64 = 0, e: u64 = 0, f: u64 = 0, g: u64 = 0) -> u64 needs { Sys } {
+    Sys.call_c(fp, size(a), size(b), size(c), size(d), size(e), size(f), size(g)).to_u64()
+}
+
+/// The bytes of a pointer.
+pub const WORD: u64 = std.mem.align_of<fn() -> u64>()
+
+/// Numbers as an array of pointers or `long`s lies in memory.
+pub fn native(list: [u64]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for v in list { for i in 0..WORD { out.push_byte((v >> (i * 8) & 255).to_u8()) } }
+    out
+}
+
+/// The pointer or `long` at `at`.
+pub fn native_at(d: [u8], at: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..WORD { v |= d[at + i].to_u64() << (i * 8) }
+    v
+}
+
+/// Opens a file. Answers a negative number on failure.
+pub fn open(path: str, flags: i32 = 0) -> i32 needs { Sys } { Sys.openat(AT_FDCWD, "$path\0", flags | O_CLOEXEC, 0) catch { std.os.Errno { .. } => -1i32 } }
+
+pub fn exists(path: str) -> bool needs { Sys } {
+    // O_PATH: looks at the name without opening what is behind it.
+    let fd = open(path, 0o10000000)
+    if fd >= 0 { let _ = Sys.close(fd) }
+    fd >= 0
+}
+
+/// All of a small file, or nothing.
+pub fn read_file(path: str) -> std.bytes.Bytes needs { Sys } {
+    let out = std.bytes.Bytes.new()
+    let fd = open(path)
+    if fd < 0 { return out }
+    while out.len() < 4 << 20 {
+        let at = out.len()
+        out.resize(at + 4096, 0)
+        let n = Sys.read(fd, mut out.slice_mut(at, at + 4096))
+        out.resize(at + std.num.max(n, 0).to_u64(), 0)
+        if n <= 0 && n != -(EINTR.to_i64()) { break }
+    }
+    let _ = Sys.close(fd)
+    out
+}
+
+pub fn read_text(path: str) -> str needs { Sys } { std.text.from_utf8_lossy(read_file(path).view_of()) }
+
+/// The first name in a directory that begins with `start`, or an empty string.
+pub fn find_name(path: str, start: str) -> str needs { Sys } {
+    let fd = open(path, std.os.o_directory())
+    if fd < 0 { return "" }
+    let b: [u8; 4096] = [0; 4096]
+    let found = ""
+    while found.is_empty() {
+        let n = Sys.getdents_c(fd, mut b).to_i64() catch { std.os.Errno { .. } => 0i64 }
+        if n <= 0 { break }
+        // struct linux_dirent64: ino u64, off u64, reclen u16, type u8, name.
+        let at: u64 = 0
+        while at + 19 <= n.to_u64() {
+            let next = at + b[at + 16].to_u64() + (b[at + 17].to_u64() << 8)
+            let name = std.text.from_utf8_lossy(b[at + 19..std.bytes.find_byte(b, at + 19, next, 0)])
+            if name.starts_with(start) { found = name; break }
+            at = next
+        }
+    }
+    let _ = Sys.close(fd)
+    found
+}
+
+/// Zeroed memory at an address C can be given. Answers 0 when there is none.
+pub fn pages(bytes: u64) -> u64 needs { Sys } { map(bytes, 3, 0x22, -1) }
+
+/// Maps a file that is only read.
+pub fn view(fd: i32, bytes: u64) -> u64 needs { Sys } { map(bytes, 1, 2, fd) }
+
+priv fn map(bytes: u64, access: i32, how: i32, fd: i32) -> u64 needs { Sys } {
+    let at = Sys.mmap_c(size(0), size(bytes), access, how, fd, size(0)).to_u64()
+    if at + 1 == 0 || at == 0xffff_ffff { 0 } else { at }
+}
+
+/// Shared memory of that many bytes, or a negative number.
+pub fn shared(bytes: u64) -> i32 needs { Sys } {
+    let fd = Sys.memfd_create("omacalc\0", 1) catch { std.os.Errno { .. } => return -1 }
+    let _ = Sys.ftruncate(fd, bytes.to_i64()) catch { std.os.Errno { .. } => { let _ = Sys.close(fd); return -1 } }
+    fd
+}
+
+/// The C string at `at`.
+pub fn text_at(at: u64) -> str needs { Sys } {
+    if at == 0 { return "" }
+    let b = std.bytes.Bytes.new()
+    let n = Sys.strnlen_c(size(at), size(4096)).to_u64()
+    b.resize(n, 0)
+    Sys.copy_from(mut b.slice_mut(0, n), at)
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+/// Two sockets that are connected to each other.
+pub fn pair() -> FdPair needs { Sys } {
+    let ends = FdPair { first: -1, second: -1 }
+    let _ = Sys.socketpair_c(1, 1 | O_CLOEXEC, 0, mut ends) catch { std.os.Errno { .. } => return FdPair { first: -1, second: -1 } }
+    ends
+}
+
+/// A connected, non-blocking socket, or -1. A path that starts with a NUL has no file.
+pub fn connect(path: str) -> i32 needs { Sys } {
+    let d: [u8] = path
+    if d.len() == 0 || d.len() > 107 { return -1 }
+    let addr = UnixAddr { family: 1, path: [0; 108] }
+    for i in 0..d.len() { addr.path[i] = d[i] }
+    let fd = Sys.socket(1, 1 | O_CLOEXEC | O_NONBLOCK, 0) catch { std.os.Errno { .. } => return -1 }
+    let _ = Sys.connect_unix(fd, addr, 2 + d.len().to_u32() + (if d[0] == 0 { 0 } else { 1 })) catch { std.os.Errno { .. } => { let _ = Sys.close(fd); return -1 } }
+    fd
+}
+
+/// Waits until `fd` can be read, for at most that long.
+pub fn wait(fd: i32, ms: i64, events: i16 = 1) -> bool needs { Sys } {
+    let p: [PollFd; 1] = [PollFd { fd, events, revents: 0 }]
+    let _ = Sys.poll(mut p, std.num.clamp(ms, 0, 60000).to_i32()) catch { std.os.Errno { .. } => 0i32 }
+    p[0].revents != 0
+}
+
+/// Milliseconds on a clock that only moves forward.
+pub fn now_ms() -> i64 { (std.perf.now_ns() / 1_000_000).to_i64() }

@@ -1,0 +1,37 @@
+/// The language picked in Omarchy, and what the program says in it.
+namespace omacalc.words
+
+/// In the order of the catalogs.
+@derive(Copy, Eq)
+pub enum Word { Error, Calculator, Backspace, AllClear, ToggleSign, Percent, Divide, Multiply, Subtract, Add, Equals }
+
+priv const ENGLISH: str = "en\tError\tCalculator\tBackspace\tAll clear\tToggle sign\tPercent\tDivide\tMultiply\tSubtract\tAdd\tEquals"
+
+pub struct Words { pub language: str, priv list: Vec<str> }
+
+/// The code in Omarchy's language file. Anything else there, or nothing, means English.
+pub fn language_in(file: str) -> str {
+    let d: [u8] = file
+    let line = omacalc.locale.trim(file[0..std.bytes.find_byte(d, 0, d.len(), '\n')].clone())
+    let dash = std.bytes.find_byte(line, 0, line.len(), '-')
+    let ok = (dash == 2 || dash == 3) && (dash == line.len() || line.len() == dash + 3)
+    for i in 0..line.len() {
+        let c = line.byte(i)
+        if i != dash && !(c >= 'a' && c <= 'z' || i > dash && c >= 'A' && c <= 'Z') { ok = false }
+    }
+    if ok { line } else { "en" }
+}
+
+/// The words of a language, or of the one it is a variety of, or English ones.
+pub fn Words.in_language(code: str) -> Words {
+    let dash = std.bytes.find_byte(code, 0, code.len(), '-')
+    for one in [code.clone(), code[0..dash].clone()] {
+        for line in CATALOGS.split("\n") { if line.starts_with("$one\t") { return Words { language: code.clone(), list: line.split("\t") } } }
+    }
+    Words { language: code.clone(), list: ENGLISH.split("\t") }
+}
+
+pub fn Words.get(w: Words, word: Word) -> str {
+    let n: u64 = match word { .Error => 1, .Calculator => 2, .Backspace => 3, .AllClear => 4, .ToggleSign => 5, .Percent => 6, .Divide => 7, .Multiply => 8, .Subtract => 9, .Add => 10, .Equals => 11 }
+    w.list[n].clone()
+}
