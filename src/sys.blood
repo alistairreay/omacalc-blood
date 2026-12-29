@@ -32,7 +32,7 @@ pub extern service Sys {
     priv fn read_c(fd: i32, mut buf: [u8]) -> std.ffi.CSsize fails { std.os.Errno } = "read"
     priv fn write_c(fd: i32, buf: [u8]) -> std.ffi.CSsize fails { std.os.Errno } = "write"
     priv fn send_c(fd: i32, buf: [u8], flags: i32) -> std.ffi.CSsize fails { std.os.Errno } = "send"
-    priv fn pwrite_c(fd: i32, @ptr words: [u32], bytes: std.ffi.CSize, at: i64) -> std.ffi.CSsize fails { std.os.Errno } = "pwrite64"
+    priv fn pwrite_c(fd: i32, @ptr words: [u32], bytes: std.ffi.CSize, at: std.ffi.COff) -> std.ffi.CSsize fails { std.os.Errno } = "pwrite"
     fn poll(mut fds: [PollFd], timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
     priv fn mmap_c(hint: std.ffi.CSize, bytes: std.ffi.CSize, prot: i32, flags: i32, fd: i32, off: std.ffi.CSize) -> std.ffi.CSize = "mmap"
     priv fn munmap_c(addr: std.ffi.CSize, bytes: std.ffi.CSize) -> i32 = "munmap"
@@ -40,7 +40,7 @@ pub extern service Sys {
     priv fn copy_from_c(@ptr mut dst: [u8], src: std.ffi.CSize, n: std.ffi.CSize) -> std.ffi.CSize = "memcpy"
     priv fn strnlen_c(p: std.ffi.CSize, max: std.ffi.CSize) -> std.ffi.CSize = "strnlen"
     priv fn memfd_create(@ptr name: [u8], flags: u32) -> i32 fails { std.os.Errno } = "memfd_create"
-    priv fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate64"
+    priv fn ftruncate(fd: i32, len: std.ffi.COff) -> i32 fails { std.os.Errno } = "ftruncate"
     priv fn sendmsg_c(fd: i32, msg: std.ffi.CSize, flags: i32) -> std.ffi.CSsize fails { std.os.Errno } = "sendmsg"
     priv fn recvmsg_c(fd: i32, msg: std.ffi.CSize, flags: i32) -> std.ffi.CSsize fails { std.os.Errno } = "recvmsg"
     priv fn socket(domain: i32, ty: i32, proto: i32) -> i32 fails { std.os.Errno } = "socket"
@@ -71,7 +71,7 @@ pub fn Sys.send(fd: i32, buf: [u8]) -> i64 needs { Sys } { Sys.send_c(fd, buf, M
 pub fn Sys.sendmsg(fd: i32, msg: u64) -> i64 needs { Sys } { Sys.sendmsg_c(fd, size(msg), MSG_NOSIGNAL).to_i64() catch { std.os.Errno { code } => 0i64 - code.to_i64() } }
 /// Descriptors that come along are not passed on to other programs.
 pub fn Sys.recvmsg(fd: i32, msg: u64) -> i64 needs { Sys } { Sys.recvmsg_c(fd, size(msg), 0x4000_0000).to_i64() catch { std.os.Errno { code } => 0i64 - code.to_i64() } }
-pub fn Sys.pwrite(fd: i32, words: [u32], at: u64) needs { Sys } { let _ = Sys.pwrite_c(fd, words, size(words.len() * 4), at.to_i64()).to_i64() catch { std.os.Errno { .. } => 0i64 } }
+pub fn Sys.pwrite(fd: i32, words: [u32], at: u64) needs { Sys } { let _ = Sys.pwrite_c(fd, words, size(words.len() * 4), std.ffi.COff.from_i64(at.to_i64())).to_i64() catch { std.os.Errno { .. } => 0i64 } }
 pub fn Sys.copy_to(dst: u64, src: [u8]) needs { Sys } { if src.len() > 0 { let _ = Sys.copy_to_c(size(dst), src, size(src.len())) } }
 pub fn Sys.copy_from(mut dst: [u8], src: u64) needs { Sys } { if dst.len() > 0 { let _ = Sys.copy_from_c(mut dst, size(src), size(dst.len())) } }
 pub fn Sys.munmap(addr: u64, bytes: u64) needs { Sys } { let _ = Sys.munmap_c(size(addr), size(bytes)) }
@@ -167,7 +167,7 @@ priv fn map(bytes: u64, access: i32, how: i32, fd: i32) -> u64 needs { Sys } {
 /// Shared memory of that many bytes, or a negative number.
 pub fn shared(bytes: u64) -> i32 needs { Sys } {
     let fd = Sys.memfd_create("omacalc\0", 1) catch { std.os.Errno { .. } => return -1 }
-    let _ = Sys.ftruncate(fd, bytes.to_i64()) catch { std.os.Errno { .. } => { let _ = Sys.close(fd); return -1 } }
+    let _ = Sys.ftruncate(fd, std.ffi.COff.from_i64(bytes.to_i64())) catch { std.os.Errno { .. } => { let _ = Sys.close(fd); return -1 } }
     fd
 }
 

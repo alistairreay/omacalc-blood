@@ -8,8 +8,8 @@ Package {
         // The C library, and nothing else: the keyboard's library and the graphics driver are
         // opened when they are needed.
         symbols: [
-            "openat", "close", "read", "write", "pwrite64", "poll", "mmap", "munmap", "memcpy", "strnlen", "memfd_create",
-            "ftruncate64", "sendmsg", "recvmsg", "send", "socket", "socketpair", "connect", "fcntl", "geteuid", "getpid", "signal", "setenv",
+            "openat", "close", "read", "write", "pwrite", "poll", "mmap", "munmap", "memcpy", "strnlen", "memfd_create",
+            "ftruncate", "sendmsg", "recvmsg", "send", "socket", "socketpair", "connect", "fcntl", "geteuid", "getpid", "signal", "setenv",
             "mallopt", "malloc_trim", "inotify_init1", "inotify_add_watch", "getdents64", "dlopen", "dlsym", "@indirect",
         ]
     }

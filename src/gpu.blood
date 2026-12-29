@@ -12,8 +12,6 @@ pub extern service Gl {
     /// eglChooseConfig, for the first one that fits.
     @indirect priv fn config_c(fp: u64, display: std.ffi.CSize, @ptr what: [i32], mut out: std.ffi.CSize, room: i32, mut n: i32) -> std.ffi.CSize
     @indirect priv fn bo_c(fp: u64, device: std.ffi.CSize, w: u32, h: u32, format: u32, @ptr modifiers: [u64], n: u32, flags: u32) -> std.ffi.CSize
-    /// gbm_bo_get_modifier: 64 bits everywhere.
-    @indirect priv fn modifier_c(fp: u64, bo: std.ffi.CSize) -> u64
     @indirect priv fn with_name_c(fp: u64, @ptr name: [u8]) -> std.ffi.CSize
     /// A function that takes a program and a name: glGetUniformLocation.
     @indirect priv fn uniform_c(fp: u64, program: u32, @ptr name: [u8]) -> i32
@@ -306,7 +304,11 @@ priv fn Gpu.memory(g: Gpu, w: i32, h: i32) -> u64 needs { omacalc.sys.Sys, Gl } 
     // GBM_BO_USE_RENDERING
     let use_it: u32 = 4
     let known: Vec<u64> = []
-    for m in g.modifiers { if m != NO_MODIFIER { known.push(m) } }
+    for m in g.modifiers {
+        let alike = false
+        for k in known { if told(k) == told(m) { alike = true } }
+        if m != NO_MODIFIER && !alike { known.push(m) }
+    }
     if known.len() > 0 {
         // The older function takes no flags, and does not look at the one it is given.
         let make = g.fp("gbm_bo_create_with_modifiers2")
@@ -319,10 +321,14 @@ priv fn Gpu.memory(g: Gpu, w: i32, h: i32) -> u64 needs { omacalc.sys.Sys, Gl } 
     0
 }
 
+/// As much of a layout as a C function's answer brings here: half of it where words have 32 bits.
+/// So `memory` offers no two that look alike.
+priv fn told(layout: u64) -> u64 { if omacalc.sys.WORD == 4 { layout & 0xffff_ffff } else { layout } }
+
 /// Asks what the memory of a target is made of.
 priv fn Gpu.describe(g: Gpu, mut t: Target) -> bool needs { omacalc.sys.Sys, Gl } {
-    let layout = Gl.modifier_c(g.fp("gbm_bo_get_modifier"), size(t.bo))
-    if g.modifiers.contains(layout) { t.modifier = layout }
+    let layout = told(g.do("gbm_bo_get_modifier", t.bo))
+    for m in g.modifiers { if told(m) == layout { t.modifier = m } }
     let count = if g.fp("gbm_bo_get_plane_count") == 0 { 1u64 } else { g.do("gbm_bo_get_plane_count", t.bo) & 0xffff_ffff }
     for n in 0..std.num.clamp(count, 1, 4) {
         let fd = signed(low(if g.fp("gbm_bo_get_fd_for_plane") != 0 { g.do("gbm_bo_get_fd_for_plane", t.bo, n) } else { g.do("gbm_bo_get_fd", t.bo) }))
