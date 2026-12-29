@@ -1,0 +1,54 @@
+/// The graphics processor against the software: the same pictures, give or take a rounding.
+/// Without an EGL that can draw to nowhere there is nothing to compare, and the test passes.
+namespace omacalc.gpu
+
+/// The largest difference of a colour between what the software paints and what `t` shows, where
+/// `t` is turned by that many quarters.
+fn differ(g: Gpu, t: Target, s: omacalc.scene.Scene, quarters: i32) -> i32 needs { omacalc.sys.Sys, Gl } {
+    let soft: Vec<u32> = Vec.filled((s.w * s.h).to_u64(), 0)
+    omacalc.soft.paint(s, omacalc.scene.Area { x0: 0, y0: 0, x1: s.w, y1: s.h }, mut soft)
+    let (w, h) = if quarters & 1 == 0 { (s.w, s.h) } else { (s.h, s.w) }
+    let hard = g.pixels(t, w, h)
+    let worst: i32 = 0
+    for y in 0..s.h {
+        for x in 0..s.w {
+            let a = turned(omacalc.scene.Area { x0: x, y0: y, x1: x + 1, y1: y + 1 }, s.w, s.h, quarters)
+            let c = soft[(y * s.w + x).to_u64()]
+            let at = ((a.y0 * w + a.x0) * 4).to_u64()
+            for k in 0u64..3u64 { worst = std.num.max(worst, ((c >> (16 - k.to_u32() * 8) & 255).to_i32() - hard.byte(at + k).to_i32()).abs()) }
+        }
+    }
+    worst
+}
+
+test "the graphics processor draws what the software draws" {
+    provide { std.Unsafe } {
+        provide { omacalc.sys.Sys, Gl } {
+            if open(-1, []) is .Ok(gpu) {
+                let g = gpu
+                let f = omacalc.face.Face.new(omacalc.calc.Calculator.new(omacalc.locale.Locale.named("en_US")), omacalc.words.Words.in_language("en"))
+                let s = omacalc.scene.Scene.new()
+                for (w, h, scale, quarters) in [(400i32, 568i32, 1.0f64, 0i32), (400i32, 568i32, 1.5f64, 1i32), (300i32, 430i32, 1.0f64, 2i32), (500i32, 700i32, 2.0f64, 3i32), (400i32, 568i32, 1.0f64, 2i32)] {
+                    f.resize(w, h)
+                    let wide = (w.to_f64() * scale).to_i32()
+                    let high = (h.to_f64() * scale).to_i32()
+                    let made = if quarters & 1 == 0 { g.target(wide, high) } else { g.target(high, wide) }
+                    let .Some(t) = made else { assert false; return }
+                    for c in "1234567.89*3+8/7=".chars() {
+                        let _ = f.key(0, c)
+                        f.draw(mut s, scale)
+                        g.paint(s, t, quarters)
+                    }
+                    f.hover(60.0, 220.0)
+                    f.draw(mut s, scale)
+                    g.paint(s, t, quarters)
+                    assert !g.failed()
+                    let worst = differ(g, t, s, quarters)
+                    assert worst <= 2
+                    g.drop(t)
+                }
+                g.close()
+            }
+        }
+    }
+}

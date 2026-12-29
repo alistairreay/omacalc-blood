@@ -94,7 +94,6 @@ priv fn run(o: Options) -> u8 needs { omacalc.sys.Sys, omacalc.gpu.Gl, std.sys.E
         return 1
     }
     window.home = home.clone()
-    window.keys.locale = env("LC_ALL", env("LC_CTYPE", env("LANG", "C")))
     window.cursor_theme = env("XCURSOR_THEME", "default")
     window.cursor_size = (std.num.parse_f64_bytes(env("XCURSOR_SIZE", "24")) catch { _ => 24.0 }).to_u32()
     face.theme.read(aim_and_read(mut theme_watch, home, THEME))

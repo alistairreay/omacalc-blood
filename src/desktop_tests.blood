@@ -1,0 +1,11 @@
+namespace omacalc.desktop
+
+test "a text scale is brought into the range that GNOME allows" {
+    assert scale_in(.Number(1.25)) == .Some(1.25)
+    assert scale_in(.Number(4.0)) == .Some(3.0)
+    assert scale_in(.Number(0.1)) == .Some(0.5)
+    assert scale_in(.Text("1.5")) == .Some(1.5)
+    assert scale_in(.Number(0.0)) == .None
+    assert scale_in(.Text("nope")) == .None
+    assert scale_in(.Other) == .None
+}

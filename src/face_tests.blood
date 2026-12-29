@@ -1,0 +1,60 @@
+namespace omacalc.face
+
+fn sample() -> Face { Face.new(omacalc.calc.Calculator.new(omacalc.locale.Locale.named("C")), omacalc.words.Words.in_language("en")) }
+
+/// The middle of a key.
+fn center_of(f: Face, n: u64) -> (f64, f64) { let b = f.key_box(n); (b.x + b.w / 2.0, b.y + b.h / 2.0) }
+
+test "opens at the design size for the text scale" {
+    assert launch_size(1.0) == (400, 568)
+    assert launch_size(1.5) == (600, 852)
+    // A small text scale still leaves room for the keys.
+    assert launch_size(0.5) == (300, 430)
+    assert launch_size(0.0 / 0.0) == (400, 568)
+    assert launch_size(0.0) == (400, 568)
+}
+
+test "a key works where it was pressed" {
+    let f = sample()
+    let (x, y) = center_of(f, 4)
+    let (away_x, away_y) = center_of(f, 9)
+    f.press(MOUSE, x, y)
+    assert f.display() == "0"
+    f.release(MOUSE, x, y)
+    assert f.display() == "7"
+    // Let go elsewhere, neither key works.
+    f.press(MOUSE, x, y)
+    f.hover(away_x, away_y)
+    f.release(MOUSE, away_x, away_y)
+    assert f.display() == "7"
+}
+
+test "every finger has a key of its own" {
+    let f = sample()
+    let (x, y) = center_of(f, 8)
+    let (other_x, other_y) = center_of(f, 9)
+    f.press(0, x, y)
+    f.press(1, other_x, other_y)
+    f.lift(0)
+    f.lift(1)
+    assert f.display() == "45"
+    // One that slides off its key, or that the compositor takes, does nothing.
+    f.press(0, x, y)
+    f.drag(0, other_x, other_y)
+    f.lift(0)
+    f.press(0, x, y)
+    f.cancel()
+    f.lift(0)
+    assert f.display() == "45"
+}
+
+test "the keypad works with and without Num Lock" {
+    let f = sample()
+    assert f.key(0xffb1, '1')
+    assert f.key(0xff9f, 0)
+    assert f.key(0xff9d, 0)
+    assert f.display() == "1.5"
+    assert !f.key(0xffbe, 0)
+    assert f.key(0xff1b, 0x1b)
+    assert f.display() == "0"
+}

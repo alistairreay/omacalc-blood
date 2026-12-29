@@ -6,12 +6,10 @@ namespace omacalc.keyboard
 @derive(Copy)
 pub struct Stroke { pub sym: u32, pub text: u32, pub shift: bool, pub ctrl: bool, pub other: bool, pub logo: bool, pub repeats: bool }
 
-priv const NAMES: [str; 21] = [
+priv const NAMES: [str; 13] = [
     "xkb_context_new", "xkb_context_unref", "xkb_keymap_new_from_string", "xkb_keymap_unref", "xkb_state_new", "xkb_state_unref",
     "xkb_state_update_mask", "xkb_state_key_get_one_sym", "xkb_state_key_get_utf32", "xkb_state_get_keymap", "xkb_keymap_num_layouts_for_key",
-    "xkb_keymap_key_get_syms_by_level", "xkb_keymap_key_repeats", "xkb_compose_table_new_from_locale", "xkb_compose_table_unref",
-    "xkb_compose_state_new", "xkb_compose_state_feed", "xkb_compose_state_reset", "xkb_compose_state_get_status", "xkb_compose_state_get_utf8",
-    "xkb_compose_state_unref",
+    "xkb_keymap_key_get_syms_by_level", "xkb_keymap_key_repeats",
 ]
 // Their places in `f`.
 priv const CONTEXT_NEW: u64 = 0
@@ -27,13 +25,8 @@ priv const GET_KEYMAP: u64 = 9
 priv const LAYOUTS: u64 = 10
 priv const SYMS_BY_LEVEL: u64 = 11
 priv const REPEATS: u64 = 12
-priv const TABLE_NEW: u64 = 13
-priv const TABLE_UNREF: u64 = 14
-priv const COMPOSE_NEW: u64 = 15
-priv const FEED: u64 = 16
-priv const RESET: u64 = 17
-priv const STATUS: u64 = 18
-priv const COMPOSED: u64 = 19
+
+priv const DEAD_CIRCUMFLEX: u32 = 0xfe52
 
 pub struct Keyboard {
     priv f: Vec<u64> = [],
@@ -42,16 +35,11 @@ pub struct Keyboard {
     priv fd: i32 = -1,
     priv bytes: u64 = 0,
     priv state: u64 = 0,
-    /// What dead keys and the Compose key make; read when the first is pressed.
-    priv compose: u64 = 0,
-    priv compose_tried: bool = false,
     /// Pressed, latched and locked modifiers, and the layout.
     priv mods: [u32; 4] = [0, 0, 0, 0],
     /// Repeats a second, and the wait before the first in ms.
     pub rate: i32 = 25,
     pub delay: i32 = 600,
-    /// For composing.
-    pub locale: str = "C",
 }
 
 pub fn Keyboard.new() -> Keyboard { Keyboard {} }
@@ -89,7 +77,9 @@ pub fn Keyboard.press(mut k: Keyboard, key: u32) -> Option<Stroke> needs { omaca
     let code = key.to_u64() + 8
     let sym = low(k.do(ONE_SYM, k.state, code))
     let text = low(k.do(UTF32, k.state, code))
-    if k.composes(sym, mut text) { return .None }
+    // On German and French keyboards, among others, `^` waits for a letter to sit on. Here it is
+    // the power.
+    if sym == DEAD_CIRCUMFLEX { text = '^' }
     // These are always the same bits of the mask.
     let mods = k.mods[0] | k.mods[1]
     let ctrl = mods & 4 != 0
@@ -146,46 +136,4 @@ priv fn Keyboard.latin(k: Keyboard, code: u64, sym: u32) -> u32 needs { omacalc.
     }
     omacalc.sys.Sys.munmap(page, 4096)
     found
-}
-
-/// Dead keys and the Compose key: whether a key was taken as part of a sequence that goes on.
-/// `text` becomes what a finished sequence makes.
-priv fn Keyboard.composes(mut k: Keyboard, sym: u32, mut text: u32) -> bool needs { omacalc.sys.Sys } {
-    if k.compose == 0 {
-        // Reading the table takes time and memory, so it waits for the first such key.
-        if k.compose_tried || !(sym >= 0xfe50 && sym <= 0xfe93 || sym == 0xff20) { return false }
-        k.compose_tried = true
-        let ctx = k.do(CONTEXT_NEW)
-        let page = omacalc.sys.pages(4096)
-        if ctx == 0 || page == 0 { return false }
-        omacalc.sys.Sys.copy_to(page, k.locale)
-        let table = k.do(TABLE_NEW, ctx, page)
-        if table != 0 {
-            k.compose = k.do(COMPOSE_NEW, table)
-            let _ = k.do(TABLE_UNREF, table)
-        }
-        let _ = k.do(CONTEXT_UNREF, ctx)
-        omacalc.sys.Sys.munmap(page, 4096)
-        if k.compose == 0 { return false }
-    }
-    // 0: a key like Shift, which has no part in it.
-    if low(k.do(FEED, k.compose, sym.to_u64())) == 0 { return false }
-    match low(k.do(STATUS, k.compose)) {
-        0 => false,
-        1 => true,
-        2 => {
-            let page = omacalc.sys.pages(4096)
-            if page != 0 {
-                let _ = k.do(COMPOSED, k.compose, page, 64)
-                text = 0
-                let made = omacalc.sys.text_at(page)
-                for c in made.chars() { text = if text == 0 { c } else { 0xffff_ffff } }
-                omacalc.sys.Sys.munmap(page, 4096)
-            }
-            let _ = k.do(RESET, k.compose)
-            false
-        },
-        // No such sequence.
-        _ => { let _ = k.do(RESET, k.compose); true },
-    }
 }

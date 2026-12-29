@@ -801,12 +801,13 @@ pub fn Window.present_bar(mut w: Window, s: omacalc.scene.Scene, wide: i32, high
     w.bar_sheet = move sheet
     w.bar.shown = true
     // The rim is one clear pixel, stretched.
-    if w.maximized || w.tiled || w.ids.viewport == 0 {
+    if w.maximized || w.tiled || w.ids.viewporter == 0 {
         if w.rim.shown { w.hide(w.rim); w.rim.shown = false }
         return
     }
     if w.rim.surface == 0 {
         w.rim = w.side()
+        if w.rim.viewport == 0 { w.rim.viewport = w.make(w.ids.viewporter, 1, [w.rim.surface]) }
         w.call(w.rim.sub, 3, [w.ids.surface])
         w.call(w.rim.sub, 1, [signed(0 - RIM), signed(0 - RIM - BAR)])
     }
