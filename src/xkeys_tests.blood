@@ -1,0 +1,61 @@
+namespace omacalc.xkeys
+
+/// The answer to XkbGetMap for two types of keys (one level; two levels with Shift) and four
+/// keys from code 10 on: one with a digit in two layouts, a letter that is Latin in the second
+/// layout only, Return, and none.
+priv fn map() -> Vec<u8> {
+    let d: Vec<u8> = []
+    for _ in 0..40 { d.push(0) }
+    d[0] = 1
+    d[15] = 2
+    d[17] = 10
+    d[20] = 4
+    // A type: its modifiers, twice, and 16 bits more; levels, entries, whether any are preserved.
+    for b in [0u8, 0, 0, 0, 1, 0, 0, 0] { d.push(b) }
+    for b in [1u8, 1, 0, 0, 2, 1, 1, 0,  1, 1, 1, 1, 0, 0, 0, 0,  0, 0, 0, 0] { d.push(b) }
+    // A key: its types, layouts, width and number of symbols.
+    for (kind, layouts, width, syms) in [(1u8, 2u8, 2u8, [0x31u32, 0x21, 0x100_0661, 0x32]), (1u8, 2u8, 2u8, [0x6c3u32, 0x6e3, 0x63, 0x43]), (0u8, 1u8, 1u8, [0xff0du32, 0, 0, 0]), (0u8, 0u8, 0u8, [0u32, 0, 0, 0])] {
+        let n = layouts * width
+        for b in [kind, kind, 0, 0, layouts, width, n, 0] { d.push(b) }
+        for i in 0..n.to_u64() { for k in 0u32..4u32 { d.push((syms[i] >> (k * 8) & 0xff).to_u8()) } }
+    }
+    d
+}
+
+test "a key means what its layout and Shift make of it" {
+    let k = Keys.read(map())
+    assert k.known()
+    assert k.press(10, 0).text == '1'
+    assert k.press(10, 1).text == '!'
+    // Caps Lock and Num Lock are not in this type.
+    assert k.press(10, 0x12).text == '1'
+    assert k.press(10, 1 << 13).text == 0x661
+    assert k.press(12, 0).sym == 0xff0d
+    // It has one layout only, whichever is on.
+    assert k.press(12, 1 << 13).sym == 0xff0d
+    for code in [0u32, 9, 13, 14, 255] { assert k.press(code, 0).sym == 0 }
+}
+
+test "a shortcut works in a layout without Latin letters" {
+    let k = Keys.read(map())
+    assert k.press(11, 0).sym == 0x6c3
+    let copy = k.press(11, 4)
+    assert copy.ctrl
+    assert copy.sym == 'c'
+}
+
+test "half an answer has no keys" {
+    let d = map()
+    for n in 0..d.len() { assert !Keys.read(d[0..n]).known() }
+}
+
+test "symbols have their characters" {
+    assert character(0xffb5) == '5'
+    assert character(0xffab) == '+'
+    assert character(0xffae) == '.'
+    assert character(0xffbd) == '='
+    assert character(0xfe52) == '^'
+    assert character(0xf7) == 0xf7
+    assert character(0x10020ac) == 0x20ac
+    assert character(0xff0d) == 0
+}

@@ -32,6 +32,7 @@ pub extern service Sys {
     priv fn read_c(fd: i32, mut buf: [u8]) -> std.ffi.CSsize fails { std.os.Errno } = "read"
     priv fn write_c(fd: i32, buf: [u8]) -> std.ffi.CSsize fails { std.os.Errno } = "write"
     priv fn send_c(fd: i32, buf: [u8], flags: i32) -> std.ffi.CSsize fails { std.os.Errno } = "send"
+    priv fn send_words_c(fd: i32, @ptr words: [u32], bytes: std.ffi.CSize, flags: i32) -> std.ffi.CSsize fails { std.os.Errno } = "send"
     priv fn pwrite_c(fd: i32, @ptr words: [u32], bytes: std.ffi.CSize, at: std.ffi.COff) -> std.ffi.CSsize fails { std.os.Errno } = "pwrite"
     fn poll(mut fds: [PollFd], timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll"
     priv fn mmap_c(hint: std.ffi.CSize, bytes: std.ffi.CSize, prot: i32, flags: i32, fd: i32, off: std.ffi.CSize) -> std.ffi.CSize = "mmap"
@@ -204,6 +205,41 @@ pub fn wait(fd: i32, ms: i64, events: i16 = 1) -> bool needs { Sys } {
     let p: [PollFd; 1] = [PollFd { fd, events, revents: 0 }]
     let _ = Sys.poll(mut p, std.num.clamp(ms, 0, 60000).to_i32()) catch { std.os.Errno { .. } => 0i32 }
     p[0].revents != 0
+}
+
+/// Sends all of it, waiting for room as often as it takes. False when the other side is gone.
+pub fn send_all(fd: i32, d: [u8]) -> bool needs { Sys } {
+    let at: u64 = 0
+    while at < d.len() {
+        let n = Sys.send(fd, d[at..d.len()])
+        if n > 0 { at += n.to_u64() } else if !room(fd, n) { return false }
+    }
+    true
+}
+
+/// The same with words, as they lie in memory.
+pub fn send_words(fd: i32, d: [u32]) -> bool needs { Sys } {
+    // Whole words as long as whole words went; the rest of one goes byte by byte.
+    let at: u64 = 0
+    while at < d.len() {
+        let n = Sys.send_words_c(fd, d[at..d.len()], size((d.len() - at) * 4), MSG_NOSIGNAL).to_i64() catch { std.os.Errno { code } => 0i64 - code.to_i64() }
+        if n <= 0 { if room(fd, n) { continue }; return false }
+        at += n.to_u64() / 4
+        let part = n.to_u64() % 4
+        if part != 0 {
+            let b: [u8; 4] = [0; 4]
+            for i in 0u64..4u64 { b[i] = (d[at] >> (i.to_u32() * 8) & 0xff).to_u8() }
+            if !send_all(fd, b[part..4]) { return false }
+            at += 1
+        }
+    }
+    true
+}
+
+/// After a send that sent nothing: waits if there was no room. False for any other reason.
+priv fn room(fd: i32, n: i64) -> bool needs { Sys } {
+    if n == -(EAGAIN.to_i64()) { let _ = wait(fd, 1000, POLLOUT); return true }
+    n == -(EINTR.to_i64())
 }
 
 /// Milliseconds on a clock that only moves forward.

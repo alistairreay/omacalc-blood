@@ -10,6 +10,8 @@ pub struct Access {
     /// What was last said about the two texts, and whether the window was in front.
     priv said: (str, str),
     priv active: bool = false,
+    /// Where on the screen the window is.
+    priv corner: (i32, i32),
 }
 
 /// The things in the window, by the last part of their path.
@@ -23,7 +25,7 @@ priv const COMPONENT: str = "org.a11y.atspi.Component"
 priv const ACTION: str = "org.a11y.atspi.Action"
 priv const TEXT: str = "org.a11y.atspi.Text"
 
-pub fn Access.new() -> Access { Access { bus: omacalc.bus.Bus.none(), desktop: ("", ""), said: ("", "") } }
+pub fn Access.new() -> Access { Access { bus: omacalc.bus.Bus.none(), desktop: ("", ""), said: ("", ""), corner: (0, 0) } }
 
 priv fn thing_at(path: str) -> Thing {
     if path == "/org/a11y/atspi/cache" { return .Cache }
@@ -114,8 +116,9 @@ priv fn Access.put(a: Access, mut b: omacalc.bus.Body, t: Thing) {
     b.text(t.path())
 }
 
-/// Says what changed since the last time.
-pub fn Access.tell(mut a: Access, f: omacalc.face.Face, active: bool) needs { omacalc.sys.Sys } {
+/// Says what changed since the last time. `corner` is where on the screen the window is.
+pub fn Access.tell(mut a: Access, f: omacalc.face.Face, active: bool, corner: (i32, i32)) needs { omacalc.sys.Sys } {
+    a.corner = corner
     if a.bus.fd < 0 || a.bus.name.is_empty() { return }
     if active != a.active {
         a.active = active
@@ -331,28 +334,33 @@ priv fn part(list: Vec<u32>, from: i32, to: i32) -> str {
     out
 }
 
-/// Where things are. A window on Wayland does not know its place on the screen, so all places
-/// are within the window.
+/// Where things are: on the screen if that was asked for, or what the window is in, else within
+/// the window. A window on Wayland does not know its place, and takes it for the screen's corner.
 priv fn component(a: Access, f: omacalc.face.Face, t: Thing, m: omacalc.bus.Message, mut b: omacalc.bus.Body) -> Option<str> {
     let p = place(f, t)
     let d = m.body.view_of()
     let at: u64 = 0
+    // The last argument says which it is, and comes after a point if there is one.
+    let kind: u64 = if m.member == "Contains" || m.member == "GetAccessibleAtPoint" { 8 } else { 0 }
+    let of = omacalc.bus.int(d, mut kind)
+    let on_screen = of == 0 || of == 2 && t == .Window
+    let (left, top): (f64, f64) = if on_screen { (a.corner.0.to_f64(), a.corner.1.to_f64()) } else { (0.0, 0.0) }
     match m.member {
         "GetExtents" => {
             b.align(8)
-            for v in [p.x, p.y, p.w, p.h] { b.int(v.to_i32()) }
+            for v in [p.x + left, p.y + top, p.w, p.h] { b.int(v.to_i32()) }
             .Some("(iiii)")
         },
-        "GetPosition" => { b.int(p.x.to_i32()); b.int(p.y.to_i32()); .Some("ii") },
+        "GetPosition" => { b.int((p.x + left).to_i32()); b.int((p.y + top).to_i32()); .Some("ii") },
         "GetSize" => { b.int(p.w.to_i32()); b.int(p.h.to_i32()); .Some("ii") },
         "Contains" => {
-            let x = omacalc.bus.int(d, mut at)
-            b.flag(p.has(x.to_f64(), omacalc.bus.int(d, mut at).to_f64()))
+            let x = omacalc.bus.int(d, mut at).to_f64() - left
+            b.flag(p.has(x, omacalc.bus.int(d, mut at).to_f64() - top))
             .Some("b")
         },
         "GetAccessibleAtPoint" => {
-            let x = omacalc.bus.int(d, mut at).to_f64()
-            let y = omacalc.bus.int(d, mut at).to_f64()
+            let x = omacalc.bus.int(d, mut at).to_f64() - left
+            let y = omacalc.bus.int(d, mut at).to_f64() - top
             let found: Thing = if p.has(x, y) { t } else { .Nothing }
             for c in children(f, t) { if place(f, c).has(x, y) { found = c } }
             a.put(mut b, found)

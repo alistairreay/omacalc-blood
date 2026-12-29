@@ -87,19 +87,22 @@ priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omac
     let language = omacalc.words.language_in(aim_and_read(mut words_watch, home, LANGUAGE))
     let face = omacalc.face.Face.new(omacalc.calc.Calculator.new(omacalc.locale.Locale.of_session()), omacalc.words.Words.in_language(language))
 
-    let .Some(window) = omacalc.wayland.Window.open(
-        env("WAYLAND_DISPLAY", ""), runtime, env("WAYLAND_SOCKET", ""), env("XDG_ACTIVATION_TOKEN", ""), face.words.get(.Calculator), omacalc.face.LEAST,
-    ) else {
-        let _ = omacalc.sys.Sys.write(2, "omacalc: no Wayland compositor to show a window on\n")
+    let session = omacalc.window.Session {
+        home: home.clone(), runtime, wayland: env("WAYLAND_DISPLAY", ""), socket: env("WAYLAND_SOCKET", ""), token: env("XDG_ACTIVATION_TOKEN", ""),
+        x11: env("DISPLAY", ""), authority: env("XAUTHORITY", ""), startup: env("DESKTOP_STARTUP_ID", ""),
+        kind: env("XDG_SESSION_TYPE", ""), platform: env("QT_QPA_PLATFORM", ""), cursor_theme: env("XCURSOR_THEME", "default"),
+        cursor_size: (std.num.parse_f64_bytes(env("XCURSOR_SIZE", "24")) catch { _ => 24.0 }).to_u32(),
+    }
+    let why = ""
+    let .Some(window) = omacalc.window.open(session, face.words.get(.Calculator), omacalc.face.LEAST, mut why) else {
+        let _ = omacalc.sys.Sys.write(2, "omacalc: no display to show a window on${if why.is_empty() { "" } else { ": $why" }}\n")
         return 1
     }
-    window.home = home.clone()
-    window.cursor_theme = env("XCURSOR_THEME", "default")
-    window.cursor_size = (std.num.parse_f64_bytes(env("XCURSOR_SIZE", "24")) catch { _ => 24.0 }).to_u32()
     face.theme.read(aim_and_read(mut theme_watch, home, THEME))
 
     desktop.await_scale(began + PATIENCE)
     let (wide, high) = omacalc.face.launch_size(desktop.text_scale)
+    window.launch(wide, high)
     // Its size when the screen does not dictate one.
     let own = (wide, high)
     let scale: f64 = 1.0
@@ -113,7 +116,7 @@ priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omac
     let rest_at: i64 = 0
     let running = true
 
-    while running && !window.broken {
+    while running && !window.broken() {
         if std.mem.replace(mut desktop.dark, .None) is .Some(dark) {
             if dark != face.theme.dark {
                 face.theme.dark = dark
@@ -123,23 +126,22 @@ priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omac
             }
         }
         let bar_dirty = bar.dirty && window.bar_height() > 0
-        if shown && !window.waiting && (face.dirty || bar_dirty) {
-            if bar_dirty { bar.draw(face.theme, face.words.get(.Calculator), wide, scale, window.active, window.maximized) }
+        if shown && !window.waiting() && (face.dirty || bar_dirty) {
+            if bar_dirty { bar.draw(face.theme, face.words.get(.Calculator), wide, scale, window.active(), window.maximized()) }
             if face.dirty { face.draw(mut scene, scale) }
-            window.present_bar(bar.scene, wide, high)
-            window.present(scene, wide, high)
+            window.present(bar.scene, scene, wide, high)
             rest_at = omacalc.sys.now_ms() + REST
         }
         window.flush()
-        access.tell(face, window.active)
+        access.tell(face, window.active(), window.place())
 
         // Wait for whatever comes first.
         let until: i64 = 0
         for at in [theme_watch.due, words_watch.due, rest_at, match held { .Some(h) => h.at, .None => 0 }] { if at > 0 && (until == 0 || at < until) { until = at } }
         let wait: i32 = if until == 0 { -1 } else { std.num.clamp(until - omacalc.sys.now_ms(), 0, 60000).to_i32() }
-        if shown && !window.waiting && (face.dirty || bar.dirty && window.bar_height() > 0) || !window.events.is_empty() { wait = 0 }
+        if shown && !window.waiting() && (face.dirty || bar.dirty && window.bar_height() > 0) || !window.idle() { wait = 0 }
         let p: [omacalc.sys.PollFd; 6] = [
-            readable(window.fd), readable(theme_watch.fd), readable(words_watch.fd), readable(window.paste_fd), readable(desktop.bus.fd), readable(access.bus.fd),
+            readable(window.fd()), readable(theme_watch.fd), readable(words_watch.fd), readable(window.paste_fd()), readable(desktop.bus.fd), readable(access.bus.fd),
         ]
         let _ = omacalc.sys.Sys.poll(mut p, wait) catch { std.os.Errno { .. } => 0i32 }
         let now = omacalc.sys.now_ms()
@@ -154,7 +156,7 @@ priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omac
         }
         if p[5].revents != 0 { access.advance(mut face) }
         let asked: Asked = .Nothing
-        for e in std.mem.replace(mut window.events, []) {
+        for e in window.take_events() {
             match e {
                 .Configure { w, h } => {
                     let old = (wide, high)
@@ -171,7 +173,10 @@ priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omac
                 .Active { on } => bar.dirty = true,
                 .Motion { x, y } => face.hover(x, y),
                 .Leave => face.leave(),
-                .Button { down } => if down { face.press(omacalc.face.MOUSE, window.mouse.0, window.mouse.1) } else { face.release(omacalc.face.MOUSE, window.mouse.0, window.mouse.1) },
+                .Button { down } => {
+                    let (x, y) = window.mouse()
+                    if down { face.press(omacalc.face.MOUSE, x, y) } else { face.release(omacalc.face.MOUSE, x, y) }
+                },
                 .TouchDown { id, x, y } => face.press(id, x, y),
                 .TouchMove { id, x, y } => face.drag(id, x, y),
                 .TouchUp { id } => face.lift(id),
@@ -193,7 +198,7 @@ priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omac
                 .Key { code, stroke } => {
                     asked = stroke_on(mut face, stroke)
                     // A key that doesn't repeat leaves the one that does alone.
-                    if stroke.repeats && window.keys.rate > 0 { held = .Some(Held { code, stroke, at: now + window.keys.delay.to_i64() }) }
+                    if stroke.repeats && window.repeat().0 > 0 { held = .Some(Held { code, stroke, at: now + window.repeat().1.to_i64() }) }
                 },
                 .KeyUp { code } => if held is .Some(h) { if h.code == code { held = .None } },
                 .KeyboardLeave => held = .None,
@@ -205,7 +210,7 @@ priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omac
             if now >= h.at {
                 let asked = stroke_on(mut face, h.stroke)
                 running = running && serve(mut window, mut face, asked)
-                held = .Some(Held { code: h.code, stroke: h.stroke, at: now + std.num.max(1000 / window.keys.rate.to_i64(), 1) })
+                held = .Some(Held { code: h.code, stroke: h.stroke, at: now + std.num.max(1000 / window.repeat().0.to_i64(), 1) })
             }
         }
         if theme_watch.due != 0 && now >= theme_watch.due {
@@ -225,7 +230,7 @@ priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omac
             }
         }
         // The first frame does not wait for the driver.
-        if gpu_wanted && rest_at != 0 && !window.waiting {
+        if gpu_wanted && rest_at != 0 && !window.waiting() {
             gpu_wanted = false
             let why = window.use_gpu()
             if !why.is_empty() { let _ = omacalc.sys.Sys.write(2, "omacalc: drawing in software: $why\n") }
@@ -236,8 +241,9 @@ priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omac
             omacalc.sys.Sys.trim()
         }
     }
-    if !window.error.is_empty() { let _ = omacalc.sys.Sys.write(2, "omacalc: the compositor refused: ${window.error}\n") }
-    if window.broken { 1 } else { 0 }
+    window.close()
+    if !window.error().is_empty() { let _ = omacalc.sys.Sys.write(2, "omacalc: the compositor refused: ${window.error()}\n") }
+    if window.broken() { 1 } else { 0 }
 }
 
 /// Files in the home directory that Omarchy changes.
@@ -250,7 +256,7 @@ priv fn aim_and_read(mut w: omacalc.watch.Watch, home: str, path: str) -> str ne
 }
 
 /// Does what a shortcut asks for. False to quit.
-priv fn serve(mut w: omacalc.wayland.Window, mut f: omacalc.face.Face, asked: Asked) -> bool needs { omacalc.sys.Sys } {
+priv fn serve(mut w: omacalc.window.Window, mut f: omacalc.face.Face, asked: Asked) -> bool needs { omacalc.sys.Sys } {
     match asked {
         .Copy => w.copy_text(f.calc.plain(f.words.get(.Error))),
         .Paste => w.paste(),

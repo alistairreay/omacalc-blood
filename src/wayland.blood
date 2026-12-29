@@ -5,41 +5,6 @@ namespace omacalc.wayland
 @derive(Copy, Eq)
 pub enum Shape { Arrow, Top, Bottom, Left, Right, TopLeft, TopRight, BottomLeft, BottomRight }
 
-/// Who presses on the title bar.
-@derive(Copy, Eq)
-pub enum Press { Left, Right, Touch }
-
-pub enum Event {
-    /// A new size for the window, in interface pixels; 0 leaves it to the program.
-    Configure { w: i32, h: i32 },
-    /// What is shown must be drawn again.
-    Redraw,
-    /// Device pixels per interface pixel.
-    Scale { scale: f64 },
-    Close,
-    /// The window came to the front, or no longer is.
-    Active { on: bool },
-    Motion { x: f64, y: f64 },
-    Leave,
-    /// The left mouse button.
-    Button { down: bool },
-    TouchDown { id: i32, x: f64, y: f64 },
-    TouchMove { id: i32, x: f64, y: f64 },
-    TouchUp { id: i32 },
-    TouchCancel,
-    /// The same over the title bar, when the window has to draw its own.
-    BarMotion { x: f64, y: f64 },
-    BarPress { x: f64, y: f64, by: Press },
-    BarRelease,
-    BarLeave,
-    /// `code` is only for telling keys apart.
-    Key { code: u32, stroke: omacalc.keyboard.Stroke },
-    KeyUp { code: u32 },
-    KeyboardLeave,
-    /// The text of the clipboard that was asked for.
-    Paste { text: str },
-}
-
 struct Buffer {
     id: u32,
     /// Its shared memory; -1 when it is the graphics processor's.
@@ -154,16 +119,16 @@ pub struct Window {
     priv on_bar: Vec<i32> = [],
     priv size: (i32, i32),
     /// For cursors: the theme's name and size, and the home directory.
-    pub cursor_theme: str = "default",
-    pub cursor_size: u32 = 24,
-    pub home: str = "/",
+    priv cursor_theme: str,
+    priv cursor_size: u32,
+    priv home: str,
     priv cursor_buffer: u32 = 0,
     /// A frame was given and not yet shown.
     pub waiting: bool = false,
     /// The compositor went away, or refused something.
     pub broken: bool = false,
     pub error: str = "",
-    pub events: Vec<Event> = [],
+    pub events: Vec<omacalc.window.Event> = [],
     pub keys: omacalc.keyboard.Keyboard = omacalc.keyboard.Keyboard.new(),
     priv serial: u32 = 0,
     priv pointer_serial: u32 = 0,
@@ -231,13 +196,7 @@ priv fn Window.make(mut w: Window, object: u32, opcode: u32, args: [u32]) -> u32
 priv fn signed(v: i32) -> u32 { (v.to_i64() & 0xffff_ffff).to_u32() }
 
 pub fn Window.flush(mut w: Window) needs { omacalc.sys.Sys } {
-    let at: u64 = 0
-    while at < w.out.len() && !w.broken {
-        let n = omacalc.sys.Sys.send(w.fd, w.out.view_of()[at..w.out.len()])
-        if n > 0 { at += n.to_u64() }
-        else if n == -(omacalc.sys.EAGAIN.to_i64()) { let _ = omacalc.sys.wait(w.fd, 1000, omacalc.sys.POLLOUT) }
-        else if n != -(omacalc.sys.EINTR.to_i64()) { w.broken = true }
-    }
+    if !omacalc.sys.send_all(w.fd, w.out.view_of()) { w.broken = true }
     w.out.clear()
 }
 
@@ -263,6 +222,10 @@ priv fn Window.send_with(mut w: Window, at: u64, fd: i32) needs { omacalc.sys.Sy
     omacalc.sys.Sys.copy_to(w.page + DATA, msg)
     if omacalc.sys.Sys.sendmsg(w.fd, w.page) != msg.len().to_i64() { w.broken = true }
 }
+
+/// Out of line, or each of its many uses would be large.
+@inline(never)
+priv fn Window.tell(mut w: Window, move e: omacalc.window.Event) { w.events.push(move e) }
 
 /// Reads what has come and turns it into events.
 pub fn Window.receive(mut w: Window) needs { omacalc.sys.Sys } {
@@ -317,21 +280,19 @@ priv fn string_at(d: [u8], at: u64) -> (str, u64) {
 // ---- the window
 
 /// Opens a window of at least that size. `.None` without a compositor.
-/// `socket` is the number of a connection this program was started with, if any; `token` is what
-/// lets the window come to the front.
-pub fn Window.open(display: str, runtime: str, socket: str, token: str, title: str, least: (i32, i32)) -> Option<Window> needs { omacalc.sys.Sys } {
-    let name = if display.is_empty() { "wayland-0" } else { display.clone() }
+pub fn Window.open(session: omacalc.window.Session, title: str, least: (i32, i32)) -> Option<Window> needs { omacalc.sys.Sys } {
+    let name = if session.wayland.is_empty() { "wayland-0" } else { session.wayland.clone() }
     let fd: i32 = -1
-    if !socket.is_empty() {
-        fd = (std.num.parse_f64_bytes(socket) catch { _ => return .None }).to_i32()
+    if !session.socket.is_empty() {
+        fd = (std.num.parse_f64_bytes(session.socket) catch { _ => return .None }).to_i32()
         // Not blocking, and not for other programs.
         let _ = omacalc.sys.Sys.fcntl(fd, 4, omacalc.sys.O_RDWR | omacalc.sys.O_NONBLOCK) catch { std.os.Errno { .. } => -1i32 }
         let _ = omacalc.sys.Sys.fcntl(fd, 2, 1) catch { std.os.Errno { .. } => return .None }
-    } else { fd = omacalc.sys.connect(if name.starts_with("/") { name } else { "$runtime/$name" }) }
+    } else { fd = omacalc.sys.connect(if name.starts_with("/") { name } else { "${session.runtime}/$name" }) }
     if fd < 0 { return .None }
     let page = omacalc.sys.pages(DATA + ROOM)
     if page == 0 { return .None }
-    let w = Window { fd, page, mouse: (0.0, 0.0), size: (0, 0), want: (0, 0) }
+    let w = Window { fd, page, mouse: (0.0, 0.0), size: (0, 0), want: (0, 0), cursor_theme: session.cursor_theme.clone(), cursor_size: session.cursor_size, home: session.home.clone() }
     w.ids.registry = w.make(1, 1, [])
     w.settle()
     if w.broken || w.ids.compositor == 0 || w.ids.shm == 0 || w.ids.wm == 0 { return .None }
@@ -355,9 +316,9 @@ pub fn Window.open(display: str, runtime: str, socket: str, token: str, title: s
     } else { w.plain = w.ids.subs != 0 }
     w.call(w.ids.toplevel, 8, [least.0.to_u32(), (least.1 + w.bar_height()).to_u32()])
     if w.ids.seat != 0 && w.ids.boards != 0 { w.ids.board = w.make(w.ids.boards, 1, [w.ids.seat]) }
-    if w.ids.activation != 0 && !token.is_empty() {
+    if w.ids.activation != 0 && !session.token.is_empty() {
         let at = w.begin(w.ids.activation, 2)
-        w.string(token)
+        w.string(session.token)
         w.out.push_u32_le(w.ids.surface)
         w.end(at)
     }
@@ -444,16 +405,16 @@ priv fn Window.handle(mut w: Window, object: u32, op: u32, d: [u8]) needs { omac
             for n in 0..get(d, 8).to_u64() / 4 {
                 match get(d, 12 + n * 4) { 1 => w.maximized = true, 2 => w.fullscreen = true, 4 => on = true, 5 | 6 | 7 | 8 => w.tiled = true, _ => {} }
             }
-            if on != w.active { w.active = on; w.events.push(.Active { on }) }
-        } else if op == 1 { w.events.push(.Close) }
+            if on != w.active { w.active = on; w.tell(.Active { on }) }
+        } else if op == 1 { w.tell(.Close) }
     } else if object == i.xdg {
         w.call(i.xdg, 4, [get(d, 0)])
         // The size counts the title bar in.
-        w.events.push(.Configure { w: w.want.0, h: if w.want.1 > 0 { std.num.max(w.want.1 - w.bar_height(), 1) } else { 0 } })
+        w.tell(.Configure { w: w.want.0, h: if w.want.1 > 0 { std.num.max(w.want.1 - w.bar_height(), 1) } else { 0 } })
     } else if object == i.decoration {
         w.plain = get(d, 0) == 1 && i.subs != 0
     } else if object == i.fraction {
-        w.events.push(.Scale { scale: get(d, 0).to_f64() / 120.0 })
+        w.tell(.Scale { scale: get(d, 0).to_f64() / 120.0 })
     } else if object == i.surface {
         let screen = get(d, 0)
         if op == 0 { w.on_outputs.push(screen) }
@@ -463,7 +424,7 @@ priv fn Window.handle(mut w: Window, object: u32, op: u32, d: [u8]) needs { omac
             let quarters = if get(d, 0) < 4 { int(d, 0) } else { 0 }
             if quarters != w.quarters {
                 w.quarters = quarters
-                if w.gpu is .Some(_) { w.sheet.shown = omacalc.scene.Shown.nothing(); w.events.push(.Redraw) }
+                if w.gpu is .Some(_) { w.sheet.shown = omacalc.scene.Shown.nothing(); w.tell(.Redraw) }
             }
         } else if op < 2 { w.whole_scale() }
     } else if object == i.seat {
@@ -506,7 +467,7 @@ priv fn Window.whole_scale(mut w: Window) {
     if w.ids.viewport != 0 { return }
     let scale: i32 = 0
     for o in w.outputs { if w.on_outputs.contains(o.0) { scale = std.num.max(scale, o.1) } }
-    if scale > 0 { w.events.push(.Scale { scale: scale.to_f64() }) }
+    if scale > 0 { w.tell(.Scale { scale: scale.to_f64() }) }
 }
 
 priv fn Window.take_fd(mut w: Window) -> i32 { w.fds.try_remove(0) ?? -1 }
@@ -528,14 +489,14 @@ priv fn Window.capabilities(mut w: Window, caps: u32) {
     } else if caps & 2 == 0 && w.ids.keyboard != 0 {
         w.call(w.ids.keyboard, 0, [])
         w.ids.keyboard = 0
-        w.events.push(.KeyboardLeave)
+        w.tell(.KeyboardLeave)
     }
     if caps & 4 != 0 && w.ids.touch == 0 {
         w.ids.touch = w.make(w.ids.seat, 2, [])
     } else if caps & 4 == 0 && w.ids.touch != 0 {
         w.call(w.ids.touch, 0, [])
         w.ids.touch = 0
-        w.events.push(.TouchCancel)
+        w.tell(.TouchCancel)
     }
 }
 
@@ -546,27 +507,27 @@ priv fn Window.touch_event(mut w: Window, op: u32, d: [u8]) {
             let id = int(d, 12)
             if get(d, 8) == w.bar.surface && w.bar.surface != 0 {
                 w.on_bar.push(id)
-                w.events.push(.BarPress { x: fixed(d, 16), y: fixed(d, 20), by: .Touch })
-            } else if get(d, 8) == w.ids.surface { w.events.push(.TouchDown { id, x: fixed(d, 16), y: fixed(d, 20) }) }
+                w.tell(.BarPress { x: fixed(d, 16), y: fixed(d, 20), by: .Touch })
+            } else if get(d, 8) == w.ids.surface { w.tell(.TouchDown { id, x: fixed(d, 16), y: fixed(d, 20) }) }
         },
         1 => {
             let id = int(d, 8)
             if w.on_bar.contains(id) {
                 w.on_bar.retain { o => o != id }
-                w.events.push(.BarRelease)
-                w.events.push(.BarLeave)
-            } else { w.events.push(.TouchUp { id }) }
+                w.tell(.BarRelease)
+                w.tell(.BarLeave)
+            } else { w.tell(.TouchUp { id }) }
         },
         2 => {
             let id = int(d, 4)
             let x = fixed(d, 8)
             let y = fixed(d, 12)
-            w.events.push(if w.on_bar.contains(id) { .BarMotion { x, y } } else { .TouchMove { id, x, y } })
+            w.tell(if w.on_bar.contains(id) { .BarMotion { x, y } } else { .TouchMove { id, x, y } })
         },
         4 => {
             w.on_bar.clear()
-            w.events.push(.BarLeave)
-            w.events.push(.TouchCancel)
+            w.tell(.BarLeave)
+            w.tell(.TouchCancel)
         },
         _ => {},
     }
@@ -581,7 +542,7 @@ priv fn Window.pointer_event(mut w: Window, op: u32, d: [u8]) needs { omacalc.sy
             w.moved(fixed(d, 8), fixed(d, 12))
         },
         1 => {
-            w.events.push(if w.under == w.bar.surface { .BarLeave } else { .Leave })
+            w.tell(if w.under == w.bar.surface { .BarLeave } else { .Leave })
             w.under = 0
         },
         2 => w.moved(fixed(d, 4), fixed(d, 8)),
@@ -590,10 +551,10 @@ priv fn Window.pointer_event(mut w: Window, op: u32, d: [u8]) needs { omacalc.sy
             let down = get(d, 12) == 1
             let left = get(d, 8) == 0x110
             if w.under == w.ids.surface {
-                if left { w.events.push(.Button { down }) }
+                if left { w.tell(.Button { down }) }
             } else if w.under == w.bar.surface {
-                if left { w.events.push(if down { .BarPress { x: w.mouse.0, y: w.mouse.1, by: .Left } } else { .BarRelease }) }
-                if get(d, 8) == 0x111 && down { w.events.push(.BarPress { x: w.mouse.0, y: w.mouse.1, by: .Right }) }
+                if left { w.tell(if down { .BarPress { x: w.mouse.0, y: w.mouse.1, by: .Left } } else { .BarRelease }) }
+                if get(d, 8) == 0x111 && down { w.tell(.BarPress { x: w.mouse.0, y: w.mouse.1, by: .Right }) }
             } else if down && left && w.under == w.rim.surface {
                 let edge: u32 = match w.edge() { .Top => 1, .Bottom => 2, .Left => 4, .TopLeft => 5, .BottomLeft => 6, .Right => 8, .TopRight => 9, .BottomRight => 10, _ => 0 }
                 w.call(w.ids.toplevel, 6, [w.ids.seat, w.serial, edge])
@@ -606,7 +567,7 @@ priv fn Window.pointer_event(mut w: Window, op: u32, d: [u8]) needs { omacalc.sy
 priv fn Window.moved(mut w: Window, x: f64, y: f64) needs { omacalc.sys.Sys } {
     w.mouse = (x, y)
     if w.under == w.rim.surface && w.under != 0 { w.point(w.edge()); return }
-    w.events.push(if w.under == w.bar.surface { .BarMotion { x, y } } else { .Motion { x, y } })
+    w.tell(if w.under == w.bar.surface { .BarMotion { x, y } } else { .Motion { x, y } })
     w.point(.Arrow)
 }
 
@@ -661,12 +622,12 @@ priv fn Window.keyboard_event(mut w: Window, op: u32, d: [u8]) needs { omacalc.s
     match op {
         0 => { let fd = w.take_fd(); w.keys.keymap(fd, get(d, 4)) },
         1 => w.serial = get(d, 0),
-        2 => w.events.push(.KeyboardLeave),
+        2 => w.tell(.KeyboardLeave),
         3 => {
             w.serial = get(d, 0)
             let code = get(d, 8)
-            if get(d, 12) == 0 { w.events.push(.KeyUp { code }) }
-            else if w.keys.press(code) is .Some(stroke) { w.events.push(.Key { code, stroke }) }
+            if get(d, 12) == 0 { w.tell(.KeyUp { code }) }
+            else if w.keys.press(code) is .Some(stroke) { w.tell(.Key { code, stroke }) }
         },
         4 => w.keys.modifiers([get(d, 4), get(d, 8), get(d, 12), get(d, 16)]),
         5 => { w.keys.rate = int(d, 0); w.keys.delay = int(d, 4) },
@@ -722,7 +683,7 @@ pub fn Window.copy_text(mut w: Window, text: str) {
 
 /// Asks for the clipboard's text; it comes as an event, through `paste_fd`.
 pub fn Window.paste(mut w: Window) needs { omacalc.sys.Sys } {
-    if w.ids.source != 0 { w.events.push(.Paste { text: w.copied.clone() }); return }
+    if w.ids.source != 0 { w.tell(.Paste { text: w.copied.clone() }); return }
     let name: u64 = 9
     for o in w.offers { if o.id == w.ids.offer { name = o.text } }
     if name >= 3 || w.paste_fd >= 0 { return }
@@ -746,7 +707,7 @@ pub fn Window.paste_ready(mut w: Window) needs { omacalc.sys.Sys } {
     if n > 0 && w.pasted.len() < 65536 { w.pasted.push_bytes(part[0..n.to_u64()]); return }
     let _ = omacalc.sys.Sys.close(w.paste_fd)
     w.paste_fd = -1
-    w.events.push(.Paste { text: std.text.from_utf8_lossy(w.pasted.view_of()) })
+    w.tell(.Paste { text: std.text.from_utf8_lossy(w.pasted.view_of()) })
 }
 
 // ---- the frame, where the compositor draws none

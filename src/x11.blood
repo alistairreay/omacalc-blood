@@ -1,0 +1,1009 @@
+/// One window on an X server, spoken to directly over its socket: no Xlib, no toolkit. The server
+/// keeps what is shown, so only pixels that change are sent, and none are kept here.
+namespace omacalc.x11
+
+/// How the server wants a pixel: where each colour starts and how many bits it has.
+@derive(Copy)
+struct Pixels { red: (u32, u32), green: (u32, u32), blue: (u32, u32), bytes: u32, high_first: bool, plain: bool }
+
+/// What an answer is for that comes while other things go on.
+@derive(Copy, Eq)
+enum Want { Frame, Kinds, Paste, Part, Settings, Place }
+
+/// Where the window is with a size the window manager wants to see drawn before it goes on.
+@derive(Copy, Eq)
+enum Sync { None, Asked, Sized }
+
+pub struct Window {
+    pub fd: i32,
+    priv out: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// What came, from `at` on still to be read.
+    priv inbox: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv at: u64 = 0,
+    /// The number of the last request, and the answers awaited.
+    priv seq: u32 = 0,
+    priv wanted: Vec<(u32, Want)> = [],
+    /// Ids for new things are `base` and what follows.
+    priv base: u32 = 0,
+    priv last_id: u32 = 0,
+    /// How many bytes a request may have.
+    priv limit: u64 = 0,
+    priv root: u32 = 0,
+    priv visual: u32 = 0,
+    priv depth: u32 = 0,
+    priv colormap: u32 = 0,
+    priv pixels: Pixels,
+    priv atoms: Vec<u32> = [],
+    // Extensions by their number for requests, 0 for none, and the first event of the keyboard's.
+    priv xkb: u32 = 0,
+    priv xkb_event: u32 = 0,
+    priv sync: u32 = 0,
+    priv touch: u32 = 0,
+    // The window, one that is never shown and gets pastes, what draws, and what counts frames.
+    priv id: u32 = 0,
+    priv desk: u32 = 0,
+    priv gc: u32 = 0,
+    priv counter: u32 = 0,
+    priv frame: (Sync, u32, u32),
+    /// The window that holds the desktop's settings.
+    priv settings: u32 = 0,
+    priv scale: f64 = 1.0,
+    /// In the screen's pixels, as is its place, by the window manager's word or the server's.
+    priv size: (i32, i32),
+    priv corner: (i32, i32),
+    priv least: (i32, i32),
+    priv name: str,
+    priv startup: str,
+    priv visible: bool = false,
+    /// A frame was sent that the server has not got to yet.
+    priv behind: bool = false,
+    priv shown: omacalc.scene.Shown = omacalc.scene.Shown.nothing(),
+    priv page: Option<u32> = .None,
+    priv strip: Vec<u32> = [],
+    /// The graphics processor, once it draws, and how often in a row it had the wrong size.
+    priv gpu: Option<omacalc.gpu.Gpu> = .None,
+    priv misfits: u32 = 0,
+    pub active: bool = false,
+    pub broken: bool = false,
+    pub events: Vec<omacalc.window.Event> = [],
+    pub mouse: (f64, f64),
+    priv keys: omacalc.xkeys.Keys = omacalc.xkeys.Keys.new(),
+    /// The time of the last thing the user did, on the server's clock.
+    priv time: u32 = 0,
+    // Clipboard.
+    priv copied: str = "",
+    priv owns: bool = false,
+    priv owns_since: u32 = 0,
+    priv saved: bool = false,
+    /// What came of a large paste.
+    priv parts: Option<std.bytes.Bytes> = .None,
+}
+
+// Atoms every server has.
+priv const ATOM: u32 = 4
+priv const CARDINAL: u32 = 6
+priv const INTEGER: u32 = 19
+priv const RESOURCE_MANAGER: u32 = 23
+priv const STRING: u32 = 31
+priv const WINDOW: u32 = 33
+priv const WM_HINTS: u32 = 35
+priv const WM_CLIENT_MACHINE: u32 = 36
+priv const WM_NAME: u32 = 39
+priv const WM_NORMAL_HINTS: u32 = 40
+priv const WM_SIZE_HINTS: u32 = 41
+priv const WM_CLASS: u32 = 67
+// Those that have to be asked for. The numbers are places in `atoms`.
+priv const NAMES: [str; 30] = [
+    "WM_PROTOCOLS", "WM_DELETE_WINDOW", "WM_TAKE_FOCUS", "_NET_WM_PING", "_NET_WM_SYNC_REQUEST", "_NET_WM_SYNC_REQUEST_COUNTER",
+    "_NET_WM_NAME", "_NET_WM_PID", "_NET_WM_ICON", "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_NORMAL", "_NET_WM_USER_TIME",
+    "_NET_STARTUP_INFO_BEGIN", "_NET_STARTUP_INFO", "_KDE_NET_WM_DESKTOP_FILE", "_GTK_APPLICATION_ID", "WM_CLIENT_LEADER",
+    "CLIPBOARD", "CLIPBOARD_MANAGER", "SAVE_TARGETS", "TARGETS", "TIMESTAMP", "INCR", "_XSETTINGS_SETTINGS",
+    "UTF8_STRING", "text/plain;charset=utf-8", "TEXT", "text/plain", "OMACALC_PASTE", "MULTIPLE",
+]
+priv const PROTOCOLS: u64 = 0
+priv const DELETE: u64 = 1
+priv const TAKE_FOCUS: u64 = 2
+priv const PING: u64 = 3
+priv const SYNC_REQUEST: u64 = 4
+priv const SYNC_COUNTER: u64 = 5
+priv const NET_NAME: u64 = 6
+priv const PID: u64 = 7
+priv const ICON: u64 = 8
+priv const TYPE: u64 = 9
+priv const NORMAL: u64 = 10
+priv const USER_TIME: u64 = 11
+priv const STARTUP_BEGIN: u64 = 12
+priv const STARTUP: u64 = 13
+priv const DESKTOP_FILE: u64 = 14
+priv const APPLICATION: u64 = 15
+priv const LEADER: u64 = 16
+priv const CLIPBOARD: u64 = 17
+priv const MANAGER: u64 = 18
+priv const SAVE: u64 = 19
+priv const TARGETS: u64 = 20
+priv const TIMESTAMP: u64 = 21
+priv const INCR: u64 = 22
+priv const SETTINGS: u64 = 23
+priv const UTF8: u64 = 24
+priv const PASTE: u64 = 28
+priv const MULTIPLE: u64 = 29
+
+/// Rows of pixels that are drawn and sent at once, so that they fit the processor's cache.
+priv const STRIP: i32 = 32
+/// How long a clipboard manager may take to fetch what was copied, when the program ends.
+priv const PATIENCE: i64 = 5000
+
+// ---- the wire
+
+priv fn get(d: [u8], at: u64) -> u32 { if at + 4 > d.len() { 0 } else { std.bytes.load_u32_le(d, at) } }
+priv fn short(d: [u8], at: u64) -> u32 { if at + 2 > d.len() { 0 } else { d[at].to_u32() | d[at + 1].to_u32() << 8 } }
+priv fn signed_short(d: [u8], at: u64) -> i32 { let v = short(d, at).to_i32(); if v >= 0x8000 { v - 0x10000 } else { v } }
+/// 16 bits before the point and 16 behind.
+priv fn fixed(d: [u8], at: u64) -> f64 {
+    let v = get(d, at).to_i64()
+    (if v >= 0x8000_0000 { v - 0x1_0000_0000 } else { v }).to_f64() / 65536.0
+}
+/// Two 16-bit numbers in one word.
+priv fn both(a: i32, b: i32) -> u32 { (a.to_i64() & 0xffff | (b.to_i64() & 0xffff) << 16).to_u32() }
+priv fn pad(n: u64) -> u64 { (n + 3) / 4 * 4 }
+
+priv fn Window.new_id(mut w: Window) -> u32 {
+    w.last_id += 1
+    w.base + w.last_id
+}
+
+priv fn Window.begin(mut w: Window, op: u32, detail: u32 = 0) -> u64 {
+    w.seq += 1
+    let at = w.out.len()
+    w.out.push_u32_le(op | detail << 8)
+    at
+}
+/// Ends a request of which `more` bytes are still to come.
+priv fn Window.end(mut w: Window, at: u64, more: u64 = 0) {
+    while w.out.len() % 4 != 0 { w.out.push_byte(0) }
+    let words = ((w.out.len() - at + more) / 4).to_u32()
+    w.out.put_u32_le(at, w.out.byte(at).to_u32() | w.out.byte(at + 1).to_u32() << 8 | words << 16)
+}
+priv fn Window.call(mut w: Window, op: u32, detail: u32, args: [u32]) -> u32 {
+    let at = w.begin(op, detail)
+    for a in args { w.out.push_u32_le(a) }
+    w.end(at)
+    w.seq
+}
+/// ChangeProperty, with bytes or with words.
+priv fn Window.put_text(mut w: Window, id: u32, name: u32, kind: u32, text: [u8]) {
+    let at = w.begin(18)
+    for a in [id, name, kind, 8, text.len().to_u32()] { w.out.push_u32_le(a) }
+    w.out.push_bytes(text)
+    w.end(at)
+}
+priv fn Window.put(mut w: Window, id: u32, name: u32, kind: u32, words: [u32]) {
+    let at = w.begin(18)
+    for a in [id, name, kind, 32, words.len().to_u32()] { w.out.push_u32_le(a) }
+    for a in words { w.out.push_u32_le(a) }
+    w.end(at)
+}
+/// SendEvent.
+priv fn Window.send(mut w: Window, to: u32, mask: u32, event: [u8]) {
+    let at = w.begin(25)
+    w.out.push_u32_le(to)
+    w.out.push_u32_le(mask)
+    w.out.push_bytes(event)
+    w.end(at)
+}
+
+pub fn Window.flush(mut w: Window) needs { omacalc.sys.Sys } {
+    if !omacalc.sys.send_all(w.fd, w.out.view_of()) { w.broken = true }
+    w.out.clear()
+}
+
+/// Reads what is there.
+priv fn Window.fill(mut w: Window) needs { omacalc.sys.Sys } {
+    let from = w.inbox.len()
+    w.inbox.resize(from + 16384, 0)
+    let n = omacalc.sys.Sys.read(w.fd, mut w.inbox.slice_mut(from, from + 16384))
+    w.inbox.resize(from + std.num.max(n, 0).to_u64(), 0)
+    if n == 0 || n < 0 && n != -(omacalc.sys.EAGAIN.to_i64()) && n != -(omacalc.sys.EINTR.to_i64()) { w.broken = true }
+}
+
+/// The length of the message at `at`, or 0 if it is not all there.
+priv fn Window.whole(w: Window, at: u64) -> u64 {
+    let d = w.inbox.view_of()
+    if at + 32 > d.len() { return 0 }
+    let n = 32 + (if d[at] == 1 || d[at] & 0x7f == 35 { get(d, at + 4).to_u64() * 4 } else { 0 })
+    if at + n > d.len() { 0 } else { n }
+}
+
+/// Waits for the answer to a request; other messages stay where they are. Empty if there is none.
+priv fn Window.answer(mut w: Window, seq: u32) -> std.bytes.Bytes needs { omacalc.sys.Sys } {
+    w.flush()
+    let found = std.bytes.Bytes.new()
+    let at = w.at
+    while !w.broken {
+        let n = w.whole(at)
+        if n == 0 {
+            if !omacalc.sys.wait(w.fd, 10000) { w.broken = true }
+            w.fill()
+            continue
+        }
+        let d = w.inbox.view_of()
+        if d[at] <= 1 && short(d, at + 2) == seq & 0xffff {
+            if d[at] == 1 { found.push_bytes(d[at..at + n]) }
+            let rest = std.bytes.Bytes.new()
+            rest.push_bytes(d[0..at])
+            rest.push_bytes(d[at + n..d.len()])
+            w.inbox = rest
+            break
+        }
+        at += n
+    }
+    found
+}
+
+/// Out of line, or each of its many uses would be large.
+@inline(never)
+priv fn Window.tell(mut w: Window, move e: omacalc.window.Event) { w.events.push(move e) }
+
+/// Reads what has come and turns it into events.
+pub fn Window.receive(mut w: Window) needs { omacalc.sys.Sys } {
+    w.fill()
+    w.read()
+}
+priv fn Window.read(mut w: Window) needs { omacalc.sys.Sys } {
+    while !w.broken {
+        let n = w.whole(w.at)
+        if n == 0 { break }
+        let m = w.inbox.view_of()[w.at..w.at + n].to_vec()
+        w.at += n
+        w.handle(m)
+    }
+    if w.at == 0 { return }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(w.inbox.view_of()[w.at..w.inbox.len()])
+    w.inbox = rest
+    w.at = 0
+}
+
+// ---- the way to the server
+
+/// A display's name: the host, empty for this one, then the server's number and the screen's.
+fn parse_display(name: str) -> Option<(str, u32, u32)> {
+    let colon = name.len()
+    for i in 0..name.len() { if name.byte(i) == ':' { colon = i } }
+    if colon == name.len() { return if name.starts_with("/") { .Some((name.clone(), 0, 0)) } else { .None } }
+    let host = name[0..colon].clone()
+    if host.contains("/") && !host.starts_with("/") { for part in host.split("/") { host = part.clone() } }
+    let numbers = name[colon + 1..].clone()
+    let n: [u32; 2] = [0, 0]
+    let i: u64 = 0
+    let digits: u64 = 0
+    for c in numbers.chars() {
+        if c == '.' && i == 0 { i = 1; continue }
+        if c < '0' || c > '9' || n[i] > 65535 { return .None }
+        n[i] = n[i] * 10 + (c - '0')
+        if i == 0 { digits += 1 }
+    }
+    if digits == 0 { return .None }
+    .Some((if host == "unix" { "" } else { host }, n[0], n[1]))
+}
+
+/// The key to a server from an Xauthority file, or nothing. The address is a host's name, or the
+/// bytes of its number.
+fn key_for(d: [u8], family: u32, address: [u8], display: str) -> Vec<u8> {
+    let at: u64 = 0
+    while at + 2 <= d.len() {
+        let kind = two(d, at, true)
+        let here = kind == 0xffff || kind == family
+        at += 2
+        // The address, the display's number, the key's name and the key.
+        for n in 0u32..4u32 {
+            let from = at + 2
+            at = from + two(d, at, true).to_u64()
+            if from > d.len() || at > d.len() { return [] }
+            let part = d[from..at]
+            match n {
+                0 => if kind != 0xffff && part != address { here = false },
+                1 => if part.len() != 0 && std.text.from_utf8_lossy(part) != display { here = false },
+                2 => if std.text.from_utf8_lossy(part) != COOKIE { here = false },
+                _ => if here { return part.to_vec() },
+            }
+        }
+    }
+    []
+}
+priv const COOKIE: str = "MIT-MAGIC-COOKIE-1"
+/// The family of this very machine, by its name.
+priv const LOCAL: u32 = 256
+
+/// Connects to a server on another machine, or one that looks like it, as with ssh. Answers the
+/// address, too, as the Xauthority file has it.
+priv fn dial(host: str, port: u32, mut family: u32, mut address: Vec<u8>) -> i32 needs { omacalc.sys.Sys } {
+    let word = omacalc.sys.WORD
+    let page = omacalc.sys.pages(4096)
+    let look_up = omacalc.sys.Sys.function(0, "getaddrinfo")
+    let connect = omacalc.sys.Sys.function(0, "connect")
+    let socket = omacalc.sys.Sys.function(0, "socket")
+    let option = omacalc.sys.Sys.function(0, "setsockopt")
+    if page == 0 || look_up == 0 || connect == 0 || socket == 0 || option == 0 || host.len() > 1000 { return -1 }
+    omacalc.sys.Sys.copy_to(page + 1024, "$host\0")
+    omacalc.sys.Sys.copy_to(page + 2048, "$port\0")
+    // struct addrinfo, of which only the kind of socket is given: a stream.
+    omacalc.sys.Sys.copy_to(page + 8, [1u8])
+    let fd: i32 = -1
+    if omacalc.sys.Sys.call(look_up, page + 1024, page + 2048, page, page + 512) & 0xffff_ffff == 0 {
+        let b: [u8; 64] = [0; 64]
+        omacalc.sys.Sys.copy_from(mut b[0..8], page + 512)
+        let next = omacalc.sys.native_at(b, 0)
+        while next != 0 && fd < 0 {
+            omacalc.sys.Sys.copy_from(mut b, next)
+            let kind = get(b, 4)
+            let bytes = get(b, 16)
+            let place = omacalc.sys.native_at(b, word * 2 + (if word == 8 { 8 } else { 12 }))
+            next = omacalc.sys.native_at(b, word * 4 + (if word == 8 { 8 } else { 12 }))
+            if bytes < 8 || bytes > 128 { continue }
+            let made = omacalc.sys.Sys.call(socket, kind.to_u64(), 1 | omacalc.sys.O_CLOEXEC.to_u64(), 0) & 0xffff_ffff
+            if made >= 0x8000_0000 { continue }
+            fd = made.to_i32()
+            if omacalc.sys.Sys.call(connect, fd.to_u64(), place, bytes.to_u64()) & 0xffff_ffff != 0 { let _ = omacalc.sys.Sys.close(fd); fd = -1; continue }
+            // Small requests go out at once.
+            omacalc.sys.Sys.copy_to(page + 3072, [1u8, 0, 0, 0])
+            let _ = omacalc.sys.Sys.call(option, fd.to_u64(), 6, 1, page + 3072, 4)
+            let _ = omacalc.sys.Sys.fcntl(fd, 4, omacalc.sys.O_RDWR | omacalc.sys.O_NONBLOCK) catch { std.os.Errno { .. } => -1i32 }
+            let a: [u8; 32] = [0; 32]
+            omacalc.sys.Sys.copy_from(mut a[0..std.num.min(bytes, 32).to_u64()], place)
+            family = if kind == 2 { 0 } else { 6 }
+            address = if kind == 2 { a[4..8].to_vec() } else { a[8..24].to_vec() }
+            // An address of this machine counts as its name.
+            if kind == 2 && a[4] == 127 || kind != 2 && a[23] == 1 && std.bytes.load_u32_le(a, 8) == 0 && std.bytes.load_u32_le(a, 12) == 0 { family = LOCAL }
+        }
+    }
+    omacalc.sys.Sys.munmap(page, 4096)
+    fd
+}
+
+/// Reads `n` more bytes of the greeting.
+priv fn Window.need(mut w: Window, n: u64) needs { omacalc.sys.Sys } {
+    while w.inbox.len() < n && !w.broken {
+        if !omacalc.sys.wait(w.fd, 10000) { w.broken = true }
+        w.fill()
+    }
+}
+
+/// Connects and learns what the server can do. `.None` without a server, or with one that refuses;
+/// `why` says so then.
+pub fn Window.open(s: omacalc.window.Session, title: str, least: (i32, i32), mut why: str) -> Option<Window> needs { omacalc.sys.Sys } {
+    why = "no X server at ${s.x11}"
+    let .Some(place) = parse_display(s.x11) else { return .None }
+    let (host, number, screen) = place
+    let family: u32 = LOCAL
+    let address: Vec<u8> = []
+    let fd: i32 = -1
+    if host.is_empty() || host.starts_with("/") {
+        let path = if host.is_empty() { "/tmp/.X11-unix/X$number" } else { s.x11.clone() }
+        fd = omacalc.sys.connect("\0$path")
+        if fd < 0 { fd = omacalc.sys.connect(path) }
+    } else { fd = dial(host, 6000 + number, mut family, mut address) }
+    if fd < 0 { return .None }
+    let w = Window {
+        fd, pixels: Pixels { red: (16, 8), green: (8, 8), blue: (0, 8), bytes: 4, high_first: false, plain: true }, frame: (.None, 0, 0),
+        size: (0, 0), corner: (0, 0), least, name: title.clone(), startup: s.startup.clone(), mouse: (0.0, 0.0),
+    }
+    if family == LOCAL {
+        let name = omacalc.sys.read_text("/proc/sys/kernel/hostname").trim().clone()
+        address = []
+        for i in 0..name.len() { address.push(name.byte(i)) }
+    }
+    let key = key_for(omacalc.sys.read_file(if s.authority.is_empty() { "${s.home}/.Xauthority" } else { s.authority.clone() }).view_of(), family, address, "$number")
+    // The greeting: the order of bytes, the protocol's version, and the key.
+    w.out.push_u32_le('l' | 11 << 16)
+    w.out.push_u32_le(if key.is_empty() { 0 } else { COOKIE.len().to_u32() << 16 })
+    w.out.push_u32_le(key.len().to_u32())
+    if !key.is_empty() {
+        w.out.push_bytes(COOKIE)
+        while w.out.len() % 4 != 0 { w.out.push_byte(0) }
+        w.out.push_bytes(key)
+        while w.out.len() % 4 != 0 { w.out.push_byte(0) }
+    }
+    w.flush()
+    w.need(8)
+    if w.broken { return .None }
+    let n = 8 + short(w.inbox.view_of(), 6).to_u64() * 4
+    w.need(n)
+    if w.broken { return .None }
+    let d = w.inbox.view_of()[8..n].to_vec()
+    if w.inbox.byte(0) != 1 {
+        why = "the X server at ${s.x11} refuses: ${std.text.from_utf8_lossy(d[0..std.num.min(w.inbox.byte(1).to_u64(), d.len())]).trim()}"
+        return .None
+    }
+    w.at = n
+    if !w.choose(d, screen) { why = "the X server at ${s.x11} has no screen with colours"; return .None }
+    w.meet(screen)
+    if w.broken { return .None }
+    .Some(w)
+}
+
+/// Takes from the server's answer to the greeting which screen to use, and how it has its colours.
+fn Window.choose(mut w: Window, d: [u8], screen: u32) -> bool {
+    w.base = get(d, 4)
+    w.limit = std.num.min(short(d, 18), 65535).to_u64() * 4
+    let formats = 32 + pad(short(d, 16).to_u64())
+    let at = formats + d_at(d, 21) * 8
+    for n in 0u64..d_at(d, 20) {
+        let root_visual = get(d, at + 32)
+        let mine = n == std.num.min(screen.to_u64(), d_at(d, 20) - 1)
+        if mine { w.root = get(d, at) }
+        let depths = d_at(d, at + 39)
+        at += 40
+        for _ in 0..depths {
+            let depth = d_at(d, at).to_u32()
+            let visuals = short(d, at + 2).to_u64()
+            at += 8
+            for _ in 0..visuals {
+                // Colours that are what they say. The root's own way of having them is the best,
+                // unless it has fewer than there are and another has them all.
+                let kind = d_at(d, at + 4)
+                let id = get(d, at)
+                let p = Pixels { red: run(get(d, at + 8)), green: run(get(d, at + 12)), blue: run(get(d, at + 16)), bytes: 0, high_first: d_at(d, 22) == 1, plain: false }
+                for f in 0..d_at(d, 21) { if d_at(d, formats + f * 8) == depth.to_u64() { p.bytes = d_at(d, formats + f * 8 + 1).to_u32() / 8 } }
+                p.plain = p.red == (16, 8) && p.green == (8, 8) && p.blue == (0, 8) && p.bytes == 4 && !p.high_first
+                let better = w.visual == 0 || id == root_visual && !w.pixels.plain || p.plain && !w.pixels.plain && depth == 24
+                if mine && kind == 4 && (p.bytes == 2 || p.bytes == 4) && better {
+                    w.visual = id
+                    w.depth = depth
+                    w.pixels = p
+                }
+                at += 24
+            }
+        }
+    }
+    w.visual != 0
+}
+priv fn d_at(d: [u8], at: u64) -> u64 { if at < d.len() { d[at].to_u64() } else { 0 } }
+/// Where a mask's bits start, and how many there are.
+priv fn run(mask: u32) -> (u32, u32) {
+    if mask == 0 { return (0, 0) }
+    let from: u32 = 0
+    while mask >> from & 1 == 0 { from += 1 }
+    let n: u32 = 0
+    while from + n < 32 && mask >> (from + n) & 1 == 1 { n += 1 }
+    (from, n)
+}
+
+/// A colour as the server has it.
+fn Pixels.of(p: Pixels, color: u32) -> u32 {
+    if p.plain { return color }
+    let v: u32 = 0
+    let used: u32 = 0
+    for (place, c) in [(p.red, color >> 16 & 0xff), (p.green, color >> 8 & 0xff), (p.blue, color & 0xff)] {
+        let (from, n) = place
+        if n == 0 { continue }
+        let full = ((1u64 << n) - 1).to_u32()
+        v |= ((c.to_u64() * full.to_u64() + 127) / 255).to_u32() << from
+        used |= full << from
+    }
+    // Whatever else there is, is how opaque it is.
+    if p.bytes == 4 { v | (used ^ 0xffff_ffff) } else { v }
+}
+
+/// Asks for everything there is to know, all at once as far as that goes.
+priv fn Window.meet(mut w: Window, screen: u32) needs { omacalc.sys.Sys } {
+    let names: Vec<u32> = []
+    for name in NAMES { names.push(w.ask_name(name)) }
+    let settings = w.ask_name("_XSETTINGS_S$screen")
+    let extensions: Vec<u32> = []
+    for name in ["XKEYBOARD", "SYNC", "XInputExtension"] {
+        let at = w.begin(98)
+        w.out.push_u32_le(name.len().to_u32())
+        w.out.push_bytes(name)
+        w.end(at)
+        extensions.push(w.seq)
+    }
+    let resources = w.call(20, 0, [w.root, RESOURCE_MANAGER, STRING, 0, 16384])
+    for seq in names { let r = w.answer(seq); w.atoms.push(get(r.view_of(), 8)) }
+    let settings_atom = get(w.answer(settings).view_of(), 8)
+    let numbers: Vec<(u32, u32)> = []
+    for seq in extensions {
+        let r = w.answer(seq)
+        numbers.push(if d_at(r.view_of(), 8) == 1 { (d_at(r.view_of(), 9).to_u32(), d_at(r.view_of(), 10).to_u32()) } else { (0, 0) })
+    }
+    let dots = dots_in(text_of(w.answer(resources).view_of()))
+
+    w.xkb = numbers[0].0
+    w.xkb_event = numbers[0].1
+    w.sync = numbers[1].0
+    let touch = numbers[2].0
+    if w.xkb != 0 {
+        let _ = w.call(w.xkb, 0, [both(1, 0)])
+        // A key that is held comes again and again, without coming up in between.
+        let _ = w.call(w.xkb, 21, [0x100, 1, 1, 0, 0, 0])
+        // News of another keyboard, and of another layout.
+        let _ = w.call(w.xkb, 1, [both(0x100, 3), both(0, 3), both(2, 2)])
+    }
+    if w.sync != 0 { let _ = w.call(w.sync, 0, [both(0x103, 0)]) }
+    let version = if touch != 0 { w.call(touch, 47, [both(2, 2)]) } else { 0 }
+    let owner = w.call(23, 0, [settings_atom])
+    // Fingers are told apart from version 2.2 on.
+    if version != 0 {
+        let r = w.answer(version)
+        if short(r.view_of(), 8) == 2 && short(r.view_of(), 10) >= 2 { w.touch = touch }
+    }
+    w.settings = get(w.answer(owner).view_of(), 8)
+    if w.settings != 0 {
+        // News about them, or their end.
+        let _ = w.call(2, 0, [w.settings, 0x800, 0x420000])
+        let seq = w.ask_settings()
+        if dots_set(text_bytes(w.answer(seq).view_of())) is .Some(n) { dots = n }
+    }
+    w.scale = scale_for(dots)
+}
+
+/// InternAtom.
+priv fn Window.ask_name(mut w: Window, name: str) -> u32 {
+    let at = w.begin(16)
+    w.out.push_u32_le(name.len().to_u32())
+    w.out.push_bytes(name)
+    w.end(at)
+    w.seq
+}
+priv fn Window.ask_settings(mut w: Window) -> u32 { w.call(20, 0, [w.settings, w.atoms[SETTINGS], 0, 0, 65536]) }
+
+/// The value in an answer to GetProperty.
+priv fn text_bytes(r: [u8]) -> [u8] {
+    let n = get(r, 16).to_u64() * (d_at(r, 1) / 8)
+    if r.len() < 32 || 32 + n > r.len() { r[0..0] } else { r[32..32 + n] }
+}
+priv fn text_of(r: [u8]) -> str { std.text.from_utf8_lossy(text_bytes(r)) }
+
+/// How many dots an inch has, by the X resources. 0 if they don't say.
+fn dots_in(resources: str) -> i32 {
+    for line in resources.split("\n") {
+        if line.starts_with("Xft.dpi:") { return ((std.num.parse_f64_bytes(line[8..].trim()) catch { _ => 0.0 }) + 0.5).floor().to_i32() }
+    }
+    0
+}
+
+/// Numbers in the order of bytes that a format says it has.
+priv fn two(d: [u8], at: u64, big: bool) -> u32 { if big { (d_at(d, at) << 8 | d_at(d, at + 1)).to_u32() } else { short(d, at) } }
+priv fn four(d: [u8], at: u64, big: bool) -> u32 { if big { two(d, at, big) << 16 | two(d, at + 2, big) } else { get(d, at) } }
+/// The same by the desktop's settings, in the format of the XSETTINGS specification.
+fn dots_set(d: [u8]) -> Option<i32> {
+    let big = d_at(d, 0) == 1
+    let at: u64 = 12
+    for _ in 0..std.num.min(four(d, 8, big), 4096) {
+        let kind = d_at(d, at)
+        let n = two(d, at + 2, big).to_u64()
+        let value = at + 4 + pad(n) + 4
+        if value + 4 > d.len() { return .None }
+        if kind == 0 && std.text.from_utf8_lossy(d[at + 4..at + 4 + n]) == "Xft/DPI" { return .Some((four(d, value, big) / 1024).to_i32()) }
+        at = value + (match kind { 0 => 4, 1 => 4 + pad(four(d, value, big).to_u64()), _ => 8 })
+    }
+    .None
+}
+
+/// Device pixels per interface pixel. 96 dots an inch are the plain size.
+priv fn scale_for(dots: i32) -> f64 { if dots > 0 && dots < 10000 { dots.to_f64() / 96.0 } else { 1.0 } }
+
+// ---- the window
+
+/// Makes the window and shows it.
+pub fn Window.launch(mut w: Window, wide: i32, high: i32) needs { omacalc.sys.Sys } {
+    w.size = (w.device(wide), w.device(high))
+    w.colormap = w.new_id()
+    let _ = w.call(78, 0, [w.colormap, w.root, w.visual])
+    w.id = w.new_id()
+    // Without a border, and what is there stays in its corner when the size changes. The events are
+    // keys, buttons, the mouse, what needs drawing, the size and the focus.
+    let _ = w.call(1, w.depth, [w.id, w.root, 0, both(w.size.0, w.size.1), both(0, 1), w.visual, 0x2818, 0, 1, 0x22807f, w.colormap])
+    w.desk = w.new_id()
+    let _ = w.call(1, 0, [w.desk, w.root, 0, both(1, 1), both(0, 2), 0, 0x800, 0x400000])
+    w.gc = w.new_id()
+    let _ = w.call(55, 0, [w.gc, w.id, 0])
+
+    w.hints()
+    let a = w.atoms.clone()
+    let protocols: Vec<u32> = [a[DELETE], a[TAKE_FOCUS], a[PING]]
+    if w.sync != 0 {
+        protocols.push(a[SYNC_REQUEST])
+        w.counter = w.new_id()
+        let _ = w.call(w.sync, 2, [w.counter, 0, 0])
+        w.put(w.id, a[SYNC_COUNTER], CARDINAL, [w.counter])
+    }
+    w.put(w.id, a[PROTOCOLS], ATOM, protocols)
+    w.put_text(w.id, WM_CLASS, STRING, "omacalc\0omacalc\0")
+    w.put_text(w.id, a[DESKTOP_FILE], a[UTF8], "omacalc")
+    w.put_text(w.id, a[APPLICATION], a[UTF8], "omacalc")
+    w.put(w.id, a[TYPE], ATOM, [a[NORMAL]])
+    w.put(w.id, a[PID], CARDINAL, [omacalc.sys.Sys.getpid().to_u32()])
+    w.put_text(w.id, WM_CLIENT_MACHINE, STRING, omacalc.sys.read_text("/proc/sys/kernel/hostname").trim())
+    // It takes the focus when it is given it, and is a group of its own.
+    w.put(w.id, WM_HINTS, WM_HINTS, [0x41, 1, 0, 0, 0, 0, 0, 0, w.id])
+    w.put(w.id, a[LEADER], WINDOW, [w.id])
+    let icon: Vec<u32> = [ICON_SIZE, ICON_SIZE]
+    for p in omacalc.icon.draw(ICON_SIZE) { icon.push(p) }
+    w.put(w.id, a[ICON], CARDINAL, icon)
+    let title = w.name.clone()
+    w.title(title)
+    if w.touch != 0 { let _ = w.call(w.touch, 46, [w.id, 1, both(1, 1), 0x1c0000]) }
+    // The time at which the user asked for the program, so that its window comes to the front.
+    for part in w.startup.split("_TIME") { w.time = digits(part) }
+    if w.time != 0 { w.put(w.id, a[USER_TIME], CARDINAL, [w.time]) }
+    let _ = w.call(8, 0, [w.id])
+    if !w.startup.is_empty() { w.started() }
+    w.tell(.Scale { scale: w.scale })
+    w.tell(.Configure { w: wide, h: high })
+    w.read()
+}
+priv const ICON_SIZE: u32 = 64
+
+priv fn digits(s: str) -> u32 {
+    let v: u64 = 0
+    for c in s.chars() { if c < '0' || c > '9' { return 0 }; v = (v * 10 + (c - '0').to_u64()) & 0xffff_ffff }
+    v.to_u32()
+}
+
+/// Tells the desktop that the start it announced is over.
+priv fn Window.started(mut w: Window) {
+    let text = std.bytes.Bytes.new()
+    text.push_bytes("remove: ID=${w.startup}")
+    text.push_byte(0)
+    let at: u64 = 0
+    while at < text.len() {
+        let e = std.bytes.Bytes.new()
+        for v in [33u32 | 8 << 8, w.root, w.atoms[if at == 0 { STARTUP_BEGIN } else { STARTUP }]] { e.push_u32_le(v) }
+        e.push_bytes(text.view_of()[at..std.num.min(at + 20, text.len())])
+        e.resize(32, 0)
+        w.send(w.root, 0x400000, e.view_of())
+        at += 20
+    }
+}
+
+/// How small it may get; the window manager keeps to it.
+priv fn Window.hints(mut w: Window) {
+    let (lw, lh) = (w.device(w.least.0).to_u32(), w.device(w.least.1).to_u32())
+    // In steps that come to about one interface pixel, as the original has it.
+    let (flags, step): (u32, u32) = if w.scale == 1.0 { (0x212, 0) } else { (0x252, std.num.max((w.scale + 0.5).floor().to_u32(), 1)) }
+    w.put(w.id, WM_NORMAL_HINTS, WM_SIZE_HINTS, [flags, 0, 0, w.size.0.to_u32(), w.size.1.to_u32(), lw, lh, 0, 0, step, step, 0, 0, 0, 0, 0, 0, 10])
+}
+
+pub fn Window.title(mut w: Window, text: str) {
+    let plain = true
+    for i in 0..text.len() { if text.byte(i) >= 128 { plain = false } }
+    w.put_text(w.id, WM_NAME, if plain { STRING } else { w.atoms[UTF8] }, text)
+    w.put_text(w.id, w.atoms[NET_NAME], w.atoms[UTF8], text)
+}
+
+priv fn Window.device(w: Window, v: i32) -> i32 { (v.to_f64() * w.scale + 0.5).floor().to_i32() }
+/// The window's size in interface pixels.
+priv fn Window.logical(w: Window) -> (i32, i32) {
+    (std.num.max((w.size.0.to_f64() / w.scale + 0.5).floor().to_i32(), 1), std.num.max((w.size.1.to_f64() / w.scale + 0.5).floor().to_i32(), 1))
+}
+
+pub fn Window.waiting(w: Window) -> bool { !w.visible || w.behind }
+
+/// Its place on the screen, in interface pixels.
+pub fn Window.place(w: Window) -> (i32, i32) { ((w.corner.0.to_f64() / w.scale).to_i32(), (w.corner.1.to_f64() / w.scale).to_i32()) }
+
+priv fn Window.handle(mut w: Window, d: [u8]) needs { omacalc.sys.Sys } {
+    let kind = d[0] & 0x7f
+    match kind {
+        0 | 1 => w.answered(d),
+        2 | 3 => w.key(kind == 2, d),
+        4 | 5 | 6 | 7 => {
+            w.time = get(d, 4)
+            w.mouse = (signed_short(d, 24).to_f64() / w.scale, signed_short(d, 26).to_f64() / w.scale)
+            if kind == 6 || kind == 7 { w.tell(.Motion { x: w.mouse.0, y: w.mouse.1 }) }
+            else if d[1] == 1 { w.tell(.Button { down: kind == 4 }) }
+            if kind == 4 { w.used() }
+        },
+        8 => w.tell(.Leave),
+        9 | 10 => {
+            // One detail only says that the mouse is over the window.
+            if d[1] != 5 && (kind == 9) != w.active {
+                w.active = kind == 9
+                w.tell(.Active { on: w.active })
+            }
+        },
+        12 => {
+            w.visible = true
+            w.shown = omacalc.scene.Shown.nothing()
+            if short(d, 16) == 0 { w.tell(.Redraw) }
+        },
+        18 => if get(d, 8) == w.id { w.visible = false },
+        22 => if get(d, 8) == w.id { w.placed(d) },
+        28 => {
+            if get(d, 4) == w.settings && get(d, 8) == w.atoms[SETTINGS] { let seq = w.ask_settings(); w.wanted.push((seq, .Settings)) }
+            // The next part of a large paste.
+            if get(d, 4) == w.desk && get(d, 8) == w.atoms[PASTE] && d[16] == 0 && w.parts.is_some() { w.fetch(.Part) }
+        },
+        29 => if get(d, 12) == w.atoms[CLIPBOARD] { w.owns = false },
+        30 => w.give(d),
+        31 => {
+            if get(d, 12) == w.atoms[MANAGER] { w.saved = true }
+            else if get(d, 20) != 0 { w.fetch(if get(d, 16) == w.atoms[TARGETS] { .Kinds } else { .Paste }) }
+        },
+        33 => if get(d, 8) == w.atoms[PROTOCOLS] { w.told(d) },
+        35 => if w.touch != 0 && d[1].to_u32() == w.touch { w.finger(d) },
+        _ => if w.xkb != 0 && kind.to_u32() == w.xkb_event && d[1] < 2 { w.keys = omacalc.xkeys.Keys.new() },
+    }
+}
+
+/// The answer to something that was not waited for, or an error in its place.
+priv fn Window.answered(mut w: Window, d: [u8]) needs { omacalc.sys.Sys } {
+    let want: Option<Want> = .None
+    for i in 0..w.wanted.len() {
+        if w.wanted[i].0 & 0xffff != short(d, 2) { continue }
+        want = .Some(w.wanted[i].1)
+        let _ = w.wanted.try_remove(i)
+        break
+    }
+    let .Some(what) = want else { return }
+    if what == .Frame { w.behind = false }
+    if d[0] == 0 { return }
+    match what {
+        .Settings => {
+            let .Some(dots) = dots_set(text_bytes(d)) else { return }
+            if scale_for(dots) == w.scale { return }
+            // The window stays as large as it is.
+            w.scale = scale_for(dots)
+            w.hints()
+            let (wide, high) = w.logical()
+            w.tell(.Scale { scale: w.scale })
+            w.tell(.Configure { w: wide, h: high })
+        },
+        .Place => w.corner = (signed_short(d, 12), signed_short(d, 14)),
+        .Kinds | .Paste | .Part => w.fetched(what, d),
+        _ => {},
+    }
+}
+
+/// ConfigureNotify.
+priv fn Window.placed(mut w: Window, d: [u8]) {
+    // The window manager says where on the screen that is; the server, where in its frame.
+    if d[0] & 0x80 != 0 { w.corner = (signed_short(d, 16), signed_short(d, 18)) }
+    else { let seq = w.call(40, 0, [w.id, w.root, 0]); w.wanted.push((seq, .Place)) }
+    let old = w.logical()
+    w.size = (short(d, 20).to_i32(), short(d, 22).to_i32())
+    let new = w.logical()
+    if new != old { w.tell(.Configure { w: new.0, h: new.1 }) }
+    if w.frame.0 == .Asked {
+        w.frame.0 = .Sized
+        if new == old { w.synced() }
+    }
+}
+
+/// Tells the window manager that the size it gave is drawn.
+priv fn Window.synced(mut w: Window) {
+    if w.frame.0 != .Sized { return }
+    let _ = w.call(w.sync, 3, [w.counter, w.frame.2, w.frame.1])
+    w.frame.0 = .None
+}
+
+/// WM_PROTOCOLS.
+priv fn Window.told(mut w: Window, d: [u8]) {
+    let what = get(d, 12)
+    if what == w.atoms[DELETE] { w.tell(.Close) }
+    if what == w.atoms[SYNC_REQUEST] && w.sync != 0 { w.frame = (.Asked, get(d, 20), get(d, 24)) }
+    if what == w.atoms[PING] {
+        // Still here.
+        let e = d.to_vec()
+        e[0] = 33
+        for i in 0u32..4u32 { e[4 + i.to_u64()] = (w.root >> (i * 8) & 0xff).to_u8() }
+        w.send(w.root, 0x180000, e)
+    }
+}
+
+/// Says when the user last did something here, so that no other window comes in between.
+priv fn Window.used(mut w: Window) { w.put(w.id, w.atoms[USER_TIME], CARDINAL, [w.time]) }
+
+priv fn Window.key(mut w: Window, down: bool, d: [u8]) needs { omacalc.sys.Sys } {
+    // One from another program, not from the keyboard, counts only for the window in front.
+    if d[0] & 0x80 != 0 && !w.active { return }
+    w.time = get(d, 4)
+    let code = d[1].to_u32()
+    if !down { w.tell(.KeyUp { code }); return }
+    w.used()
+    if !w.keys.known() && w.xkb != 0 {
+        // All types of keys and all symbols.
+        let seq = w.call(w.xkb, 8, [both(0x100, 3), 0, 0, 0, 0, 0])
+        w.keys = omacalc.xkeys.Keys.read(w.answer(seq).view_of())
+    }
+    w.tell(.Key { code, stroke: w.keys.press(code, short(d, 28)) })
+}
+
+/// A finger, by version 2 of the extension for input.
+priv fn Window.finger(mut w: Window, d: [u8]) {
+    let id = (get(d, 16) & 0x7fff_ffff).to_i32()
+    let (x, y) = (fixed(d, 40) / w.scale, fixed(d, 44) / w.scale)
+    w.time = get(d, 12)
+    match short(d, 8) {
+        18 => { w.used(); w.tell(.TouchDown { id, x, y }) },
+        19 => w.tell(.TouchMove { id, x, y }),
+        20 => { w.tell(.TouchMove { id, x, y }); w.tell(.TouchUp { id }) },
+        _ => {},
+    }
+}
+
+// ---- clipboard
+
+pub fn Window.copy_text(mut w: Window, text: str) {
+    w.copied = text.clone()
+    w.owns = true
+    w.owns_since = w.time
+    let _ = w.call(22, 0, [w.desk, w.atoms[CLIPBOARD], w.time])
+}
+
+/// Someone pastes what was copied here.
+priv fn Window.give(mut w: Window, d: [u8]) needs { omacalc.sys.Sys } {
+    let (time, who, target) = (get(d, 4), get(d, 12), get(d, 20))
+    let property = if get(d, 24) == 0 { target } else { get(d, 24) }
+    if !w.owns || get(d, 16) != w.atoms[CLIPBOARD] { property = 0 }
+    else if target == w.atoms[MULTIPLE] {
+        // Several at once: pairs of a kind and where to put it, 0 for what there is not.
+        let seq = w.call(20, 0, [who, property, 0, 0, 256])
+        let r = w.answer(seq)
+        let pairs: Vec<u32> = []
+        for i in 0..text_bytes(r.view_of()).len() / 4 { pairs.push(get(r.view_of(), 32 + i * 4)) }
+        for i in 0..pairs.len() / 2 { if !w.convert(who, pairs[i * 2], pairs[i * 2 + 1]) { pairs[i * 2 + 1] = 0 } }
+        w.put(who, property, get(r.view_of(), 8), pairs)
+    } else if !w.convert(who, target, property) { property = 0 }
+    let e = std.bytes.Bytes.new()
+    for v in [31u32, time, who, get(d, 16), target, property, 0, 0] { e.push_u32_le(v) }
+    w.send(who, 0, e.view_of())
+}
+
+/// Puts what was copied into a window's property, as `target` wants it. False if it can't.
+priv fn Window.convert(mut w: Window, who: u32, target: u32, property: u32) -> bool {
+    let a = w.atoms.clone()
+    if target == a[TARGETS] {
+        w.put(who, property, ATOM, [a[TARGETS], a[MULTIPLE], a[TIMESTAMP], a[SAVE], a[UTF8], a[UTF8 + 1], a[UTF8 + 2], a[UTF8 + 3], STRING])
+    } else if target == a[TIMESTAMP] {
+        w.put(who, property, INTEGER, [w.owns_since])
+    } else if target == STRING || target == a[UTF8 + 2] {
+        // An old way of having text, with 256 characters.
+        let old: Vec<u8> = []
+        for c in w.copied.chars() { old.push(if c < 256 { c.to_u8() } else { '?' }) }
+        w.put_text(who, property, STRING, old)
+    } else if target == a[UTF8] || target == a[UTF8 + 1] || target == a[UTF8 + 3] {
+        let text = w.copied.clone()
+        w.put_text(who, property, target, text)
+    } else { return false }
+    true
+}
+
+/// Asks for the clipboard's text; it comes as an event.
+pub fn Window.paste(mut w: Window) needs { omacalc.sys.Sys } {
+    if w.owns { w.tell(.Paste { text: w.copied.clone() }); return }
+    w.parts = .None
+    let kinds = w.atoms[TARGETS]
+    w.ask_owner(kinds)
+}
+/// Asks the clipboard's owner which kinds of data there are, or for one of them.
+priv fn Window.ask_owner(mut w: Window, kind: u32) { let _ = w.call(24, 0, [w.desk, w.atoms[CLIPBOARD], kind, w.atoms[PASTE], w.time]) }
+/// GetProperty with all there is, and it is gone. A part that is left would never be followed by
+/// the next.
+priv fn Window.fetch(mut w: Window, want: Want) {
+    let seq = w.call(20, 1, [w.desk, w.atoms[PASTE], 0, 0, 0x1fff_ffff])
+    w.wanted.push((seq, want))
+}
+priv fn Window.fetched(mut w: Window, want: Want, d: [u8]) {
+    let kind = get(d, 8)
+    let part = text_bytes(d)
+    if want == .Kinds {
+        for good in [w.atoms[UTF8], STRING, w.atoms[UTF8 + 2], w.atoms[UTF8 + 1], w.atoms[UTF8 + 3]] {
+            for i in 0..part.len() / 4 { if get(part, i * 4) == good { w.ask_owner(good); return } }
+        }
+        return
+    }
+    if want == .Paste {
+        // Too large for one piece: the owner sends the next when this one was taken.
+        if kind == w.atoms[INCR] { w.parts = .Some(std.bytes.Bytes.new()); return }
+        w.tell(.Paste { text: decoded(part, kind == STRING) })
+        return
+    }
+    let .Some(all) = std.mem.replace(mut w.parts, .None) else { return }
+    if part.len() == 0 { w.tell(.Paste { text: decoded(all.view_of(), kind == STRING) }); return }
+    // No number is longer than this.
+    if all.len() < 65536 { all.push_bytes(part) }
+    w.parts = .Some(all)
+}
+priv fn decoded(d: [u8], old: bool) -> str {
+    if !old { return std.text.from_utf8_lossy(d) }
+    let out = ""
+    for b in d { if std.text.Char.check(b.to_u32()) is .Some(c) { out.push_char(c) } }
+    out
+}
+
+/// Leaves what was copied to the clipboard's manager, if the desktop has one.
+pub fn Window.close(mut w: Window) needs { omacalc.sys.Sys } {
+    if !w.owns || w.broken { return }
+    let seq = w.call(23, 0, [w.atoms[MANAGER]])
+    if get(w.answer(seq).view_of(), 8) == 0 { return }
+    let _ = w.call(24, 0, [w.desk, w.atoms[MANAGER], w.atoms[SAVE], w.atoms[PASTE], w.time])
+    let until = omacalc.sys.now_ms() + PATIENCE
+    w.read()
+    while !w.saved && !w.broken {
+        w.flush()
+        let left = until - omacalc.sys.now_ms()
+        if left <= 0 || !omacalc.sys.wait(w.fd, left) { return }
+        w.receive()
+    }
+    w.flush()
+}
+
+// ---- pixels
+
+/// Has the graphics processor draw from now on, or answers why it can't.
+pub fn Window.use_gpu(mut w: Window) -> str needs { omacalc.sys.Sys, omacalc.gpu.Gl } {
+    match omacalc.gpu.open_window(w.id, w.visual) {
+        .Err(why) => why,
+        .Ok(g) => {
+            w.gpu = .Some(g)
+            w.shown = omacalc.scene.Shown.nothing()
+            w.tell(.Redraw)
+            ""
+        },
+    }
+}
+
+/// Shows a scene, as far as it differs from what is shown.
+pub fn Window.present(mut w: Window, s: omacalc.scene.Scene) needs { omacalc.sys.Sys, omacalc.gpu.Gl } {
+    if w.page != .Some(s.page) {
+        // The server fills with it what is new, until that is drawn, and what is left at the edge
+        // of a window whose size is no whole number of the interface's pixels.
+        w.page = .Some(s.page)
+        let _ = w.call(2, 0, [w.id, 2, w.pixels.of(s.page | 0xff00_0000)])
+        if s.w < w.size.0 { let _ = w.call(61, 0, [w.id, both(s.w, 0), 0]) }
+        if s.h < w.size.1 { let _ = w.call(61, 0, [w.id, both(0, s.h), 0]) }
+    }
+    let damage = s.changes(w.shown)
+    if !damage.is_empty() && std.mem.replace(mut w.gpu, .None) is .Some(gpu) {
+        let g = gpu
+        // One more frame for one that came out in an old size.
+        if g.show(s, w.size.0, w.size.1) { w.misfits = 0 } else if w.misfits < 3 { w.misfits += 1; w.tell(.Redraw) }
+        if g.failed() { g.close() } else { w.gpu = .Some(g) }
+    }
+    if w.gpu is .None { for a in damage { w.paint(s, a) } }
+    if !damage.is_empty() {
+        w.shown = s.shown()
+        w.behind = true
+        // Any question will do: its answer says that the server has got this far.
+        let seq = w.call(43, 0, [])
+        w.wanted.push((seq, .Frame))
+    }
+    w.synced()
+}
+
+/// PutImage, in strips.
+priv fn Window.paint(mut w: Window, s: omacalc.scene.Scene, a: omacalc.scene.Area) needs { omacalc.sys.Sys } {
+    let wide = a.x1 - a.x0
+    let row = pad(wide.to_u64() * w.pixels.bytes.to_u64())
+    let rows = std.num.clamp((w.limit - 24) / row, 1, STRIP.to_u64()).to_i32()
+    let y = a.y0
+    while y < a.y1 && !w.broken {
+        let end = std.num.min(y + rows, a.y1)
+        omacalc.soft.paint(s, omacalc.scene.Area { x0: a.x0, y0: y, x1: a.x1, y1: end }, mut w.strip)
+        let bytes = row * (end - y).to_u64()
+        let at = w.begin(72, 2)
+        for v in [w.id, w.gc, both(wide, end - y), both(a.x0, y), w.depth << 8] { w.out.push_u32_le(v) }
+        if w.pixels.plain {
+            w.end(at, bytes)
+            w.flush()
+            if !omacalc.sys.send_words(w.fd, w.strip.view_of()) { w.broken = true }
+        } else {
+            for n in 0..w.strip.len() {
+                let v = w.pixels.of(w.strip[n])
+                for i in 0..w.pixels.bytes { w.out.push_byte((v >> ((if w.pixels.high_first { w.pixels.bytes - 1 - i } else { i }) * 8) & 0xff).to_u8()) }
+                if (n + 1) % wide.to_u64() == 0 { while w.out.len() % 4 != 0 { w.out.push_byte(0) } }
+            }
+            w.end(at)
+            w.flush()
+        }
+        y = end
+    }
+}
+
+/// Gives back the memory that only the next frame needs.
+pub fn Window.rest(mut w: Window) {
+    w.strip = []
+    w.out = std.bytes.Bytes.new()
+}

@@ -1,5 +1,5 @@
 /// Drawing with the graphics processor: the same scene, through OpenGL ES 2 into buffers the
-/// compositor reads without a copy.
+/// compositor reads without a copy, or into a window on an X server.
 ///
 /// EGL, OpenGL and GBM are opened only when it is asked for. They are the driver, which takes far
 /// more memory than the rest of the program.
@@ -75,7 +75,7 @@ void main() { gl_FragColor = v_color * texture2D(atlas, v_from).a; }
 "
 
 /// The functions used, found by name in `Gpu.f`.
-priv const EGL_NAMES: str = "eglGetProcAddress eglInitialize eglBindAPI eglChooseConfig eglCreateContext eglMakeCurrent eglTerminate"
+priv const EGL_NAMES: str = "eglGetProcAddress eglInitialize eglBindAPI eglChooseConfig eglCreateContext eglMakeCurrent eglTerminate eglGetConfigAttrib eglCreateWindowSurface eglSwapBuffers eglQuerySurface"
 priv const LATE_NAMES: str = "eglGetPlatformDisplayEXT eglCreateImageKHR eglDestroyImageKHR glEGLImageTargetRenderbufferStorageOES"
 priv const GBM_NAMES: str = "gbm_create_device gbm_device_destroy gbm_bo_create gbm_bo_destroy gbm_bo_get_fd gbm_bo_get_stride gbm_bo_get_modifier"
 /// Only where the library has them.
@@ -100,6 +100,11 @@ pub struct Gpu {
     priv fd: i32 = -1,
     priv device: u64 = 0,
     priv display: u64 = 0,
+    /// The window to draw into and its visual, if it is one, and what EGL calls it.
+    priv window: u32 = 0,
+    priv visual: u32 = 0,
+    priv server: u64 = 0,
+    priv surface: u64 = 0,
     priv modifiers: Vec<u64> = [],
     priv flat: Program = Program {},
     priv mask: Program = Program {},
@@ -148,7 +153,15 @@ priv fn Gpu.library(mut g: Gpu, file: str, names: str, must: bool = true) -> boo
 /// memory of its own, for tests. `modifiers` are the layouts the compositor can read. Answers
 /// what is missing when that does not work.
 pub fn open(fd: i32, modifiers: Vec<u64>) -> Result<Gpu, str> needs { omacalc.sys.Sys, Gl } {
-    let g = Gpu { fd, modifiers: modifiers.clone() }
+    opened(move Gpu { fd, modifiers: modifiers.clone() })
+}
+
+/// Opens the driver for a window on the X server that DISPLAY names. The driver talks to it
+/// through a library of its own.
+pub fn open_window(id: u32, visual: u32) -> Result<Gpu, str> needs { omacalc.sys.Sys, Gl } { opened(move Gpu { window: id, visual }) }
+
+priv fn opened(move g: Gpu) -> Result<Gpu, str> needs { omacalc.sys.Sys, Gl } {
+    let g = move g
     let why = g.start()
     if why.is_empty() { return .Ok(g) }
     g.close()
@@ -172,17 +185,28 @@ priv fn Gpu.start(mut g: Gpu) -> str needs { omacalc.sys.Sys, Gl } {
         g.device = g.do("gbm_create_device", g.fd.to_u64())
         if g.device == 0 { return "GBM does not know the device" }
     }
-    // EGL_PLATFORM_GBM_KHR, or EGL_PLATFORM_SURFACELESS_MESA.
-    g.display = g.do("eglGetPlatformDisplayEXT", if g.fd >= 0 { 0x31D7 } else { 0x31DD }, g.device)
+    if g.window != 0 {
+        if !g.library("libxcb.so.1", "xcb_connect xcb_disconnect") { return "there is no XCB library" }
+        g.server = g.do("xcb_connect")
+    }
+    // EGL_PLATFORM_XCB_EXT, EGL_PLATFORM_GBM_KHR or EGL_PLATFORM_SURFACELESS_MESA.
+    g.display = g.do("eglGetPlatformDisplayEXT", if g.server != 0 { 0x31DC } else if g.fd >= 0 { 0x31D7 } else { 0x31DD }, if g.server != 0 { g.server } else { g.device })
     if g.display == 0 || low(g.do("eglInitialize", g.display)) == 0 { return "EGL does not start" }
     let _ = g.do("eglBindAPI", 0x30A0)
     let config = size(0)
     let found: i32 = 0
     // Any config that can do OpenGL ES 2: nothing is drawn to a surface of EGL's.
-    let _ = Gl.config_c(g.fp("eglChooseConfig"), size(g.display), [0x3040, 4, 0x3033, 0, 0x3038], mut config, 1, mut found)
+    if g.window == 0 { let _ = Gl.config_c(g.fp("eglChooseConfig"), size(g.display), [0x3040, 4, 0x3033, 0, 0x3038], mut config, 1, mut found) }
+    else {
+        config = size(g.config_for(g.visual))
+        if config.to_u64() == 0 { return "the driver can't draw into this kind of window" }
+        found = 1
+        g.surface = g.do("eglCreateWindowSurface", g.display, config.to_u64(), g.window.to_u64())
+        if g.surface == 0 { return "the driver does not take the window" }
+    }
     let context = Gl.context_c(g.fp("eglCreateContext"), size(g.display), if found < 1 { size(0) } else { config }, size(0), [0x3098, 2, 0x3038]).to_u64()
     if context == 0 { return "there is no OpenGL ES 2" }
-    if low(g.do("eglMakeCurrent", g.display, 0, 0, context)) == 0 { return "OpenGL needs a surface" }
+    if low(g.do("eglMakeCurrent", g.display, g.surface, g.surface, context)) == 0 { return "OpenGL needs a surface" }
     g.wait = omacalc.sys.text_at(g.do("glGetString", 0x1F00)).starts_with("NVIDIA")
     g.flat = g.program(FLAT)
     g.mask = g.program(MASK)
@@ -217,9 +241,32 @@ pub fn Gpu.close(mut g: Gpu) needs { omacalc.sys.Sys } {
         let _ = g.do("eglMakeCurrent", g.display)
         let _ = g.do("eglTerminate", g.display)
     }
+    if g.server != 0 { let _ = g.do("xcb_disconnect", g.server) }
     if g.device != 0 { let _ = g.do("gbm_device_destroy", g.device) }
     if g.fd >= 0 { let _ = omacalc.sys.Sys.close(g.fd) }
     g.fd = -1
+}
+
+/// The way of drawing that fits windows with that visual, or 0.
+priv fn Gpu.config_for(g: Gpu, visual: u32) -> u64 needs { omacalc.sys.Sys } {
+    let page = omacalc.sys.pages(4096)
+    if page == 0 { return 0 }
+    let b: [u8; 8] = [0; 8]
+    // OpenGL ES 2, to windows. The list that comes back ends with a visual that fits, or with 0.
+    omacalc.sys.Sys.copy_to(page, [0x40u8, 0x30, 0, 0, 4, 0, 0, 0, 0x33, 0x30, 0, 0, 4, 0, 0, 0, 0x38, 0x30, 0, 0])
+    let word = omacalc.sys.WORD
+    let _ = g.do("eglChooseConfig", g.display, page, page + 1024, 256, page + 512)
+    let found: u64 = 0
+    for n in 0u64..256u64 {
+        omacalc.sys.Sys.copy_from(mut b, page + 1024 + n * word)
+        let config = omacalc.sys.native_at(b, 0)
+        if config == 0 { break }
+        let _ = g.do("eglGetConfigAttrib", g.display, config, 0x302E, page + 520) // EGL_NATIVE_VISUAL_ID
+        omacalc.sys.Sys.copy_from(mut b, page + 520)
+        if std.bytes.load_u32_le(b, 0) == visual { found = config; break }
+    }
+    omacalc.sys.Sys.munmap(page, 4096)
+    found
 }
 
 /// The vertices' program with that one for the pixels; its id is 0 when the driver refuses.
@@ -351,9 +398,28 @@ pub fn Gpu.drop(g: Gpu, t: Target) needs { omacalc.sys.Sys, Gl } {
 
 // ---- drawing
 
+/// Shows a scene in the window, which is `high` pixels high. False when the driver has the window
+/// in another size than `wide` and `high`, as happens while it is resized.
+pub fn Gpu.show(mut g: Gpu, s: omacalc.scene.Scene, wide: i32, high: i32) -> bool needs { omacalc.sys.Sys, Gl } {
+    g.paint(s, Target {}, WINDOW, high - s.h)
+    let same = true
+    let page = omacalc.sys.pages(4096)
+    for (what, real) in [(0x3057u64, wide), (0x3056u64, high)] {
+        if page == 0 || low(g.do("eglQuerySurface", g.display, g.surface, what, page)) == 0 { continue }
+        let b: [u8; 4] = [0; 4]
+        omacalc.sys.Sys.copy_from(mut b, page)
+        if std.bytes.load_u32_le(b, 0) != real.to_u32() { same = false }
+    }
+    if page != 0 { omacalc.sys.Sys.munmap(page, 4096) }
+    let _ = g.do("eglSwapBuffers", g.display, g.surface)
+    same
+}
+/// For `paint`: into a window, where OpenGL has the last row first.
+priv const WINDOW: i32 = 4
+
 /// Paints all of a scene, turned by that many quarters, as `turned` turns an area. A processor
 /// that draws in tiles would have to fetch what is to stay, which takes longer than drawing it.
-pub fn Gpu.paint(mut g: Gpu, s: omacalc.scene.Scene, t: Target, quarters: i32) needs { omacalc.sys.Sys, Gl } {
+pub fn Gpu.paint(mut g: Gpu, s: omacalc.scene.Scene, t: Target, quarters: i32, below: i32 = 0) needs { omacalc.sys.Sys, Gl } {
     if g.generation != s.masks.generation { g.generation = s.masks.generation; g.empty() }
     g.sheet.clear()
     for f in s.flats {
@@ -366,11 +432,11 @@ pub fn Gpu.paint(mut g: Gpu, s: omacalc.scene.Scene, t: Target, quarters: i32) n
 
     let (w, h) = if quarters & 1 == 0 { (s.w, s.h) } else { (s.h, s.w) }
     let _ = g.do("glBindFramebuffer", FRAMEBUFFER, t.frame.to_u64())
-    let _ = g.do("glViewport", 0, 0, w.to_u64(), h.to_u64())
+    let _ = g.do("glViewport", 0, (below.to_i64() & 0xffff_ffff).to_u64(), w.to_u64(), h.to_u64())
     let _ = Gl.color_c(g.fp("glClearColor"), part(s.page, 16), part(s.page, 8), part(s.page, 0), 1.0)
     let _ = g.do("glClear", 0x4000)
     let _ = Gl.words_c(g.fp("glBufferData"), ARRAY, std.ffi.CSsize.from_i64((g.sheet.len() * 4).to_i64()), g.sheet.view_of(), 0x88E0)
-    let turn: [f32; 4] = match quarters { 1 => [0.0, 1.0, -1.0, 0.0], 2 => [-1.0, 0.0, 0.0, -1.0], 3 => [0.0, -1.0, 1.0, 0.0], _ => [1.0, 0.0, 0.0, 1.0] }
+    let turn: [f32; 4] = match quarters { 1 => [0.0, 1.0, -1.0, 0.0], 2 => [-1.0, 0.0, 0.0, -1.0], 3 => [0.0, -1.0, 1.0, 0.0], WINDOW => [1.0, 0.0, 0.0, -1.0], _ => [1.0, 0.0, 0.0, 1.0] }
     for (p, each, from, to) in [(g.flat, 2u64, 0u64, masks_at), (g.mask, 3u64, masks_at, g.sheet.len())] {
         let _ = g.do("glUseProgram", p.id.to_u64())
         let _ = Gl.floats_c(g.fp("glUniform2fv"), p.size, 1, [2.0f32 / s.w.to_f32(), 2.0f32 / s.h.to_f32()])

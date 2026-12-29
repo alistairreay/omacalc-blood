@@ -1,0 +1,133 @@
+/// The program's window, on whichever kind of display there is.
+namespace omacalc.window
+
+/// Who presses on the title bar.
+@derive(Copy, Eq)
+pub enum Press { Left, Right, Touch }
+
+pub enum Event {
+    /// A new size for the window, in interface pixels; 0 leaves it to the program.
+    Configure { w: i32, h: i32 },
+    /// What is shown must be drawn again.
+    Redraw,
+    /// Device pixels per interface pixel.
+    Scale { scale: f64 },
+    Close,
+    /// The window came to the front, or no longer is.
+    Active { on: bool },
+    Motion { x: f64, y: f64 },
+    Leave,
+    /// The left mouse button.
+    Button { down: bool },
+    TouchDown { id: i32, x: f64, y: f64 },
+    TouchMove { id: i32, x: f64, y: f64 },
+    TouchUp { id: i32 },
+    TouchCancel,
+    /// The same over the title bar, when the window has to draw its own.
+    BarMotion { x: f64, y: f64 },
+    BarPress { x: f64, y: f64, by: Press },
+    BarRelease,
+    BarLeave,
+    /// `code` is only for telling keys apart.
+    Key { code: u32, stroke: omacalc.keyboard.Stroke },
+    KeyUp { code: u32 },
+    KeyboardLeave,
+    /// The text of the clipboard that was asked for.
+    Paste { text: str },
+}
+
+/// What the environment says about displays. Empty where it says nothing.
+pub struct Session {
+    pub home: str,
+    pub runtime: str,
+    pub wayland: str,
+    /// The number of a connection to the compositor that this program was started with.
+    pub socket: str,
+    /// What lets the window come to the front.
+    pub token: str,
+    pub x11: str,
+    /// The file with the keys to X servers.
+    pub authority: str,
+    /// Tells an X desktop which start of a program this is.
+    pub startup: str,
+    /// The kind of session, and the one that programs made with Qt are told to use.
+    pub kind: str,
+    pub platform: str,
+    pub cursor_theme: str,
+    pub cursor_size: u32,
+}
+
+/// One of the two has the window.
+pub struct Window {
+    priv way: Vec<omacalc.wayland.Window> = [],
+    priv x: Vec<omacalc.x11.Window> = [],
+}
+
+/// Opens a window of at least that size. `why` says why not, as far as is known.
+pub fn open(s: Session, title: str, least: (i32, i32), mut why: str) -> Option<Window> needs { omacalc.sys.Sys } {
+    // Wayland where there is both, unless told otherwise.
+    let x_first = !s.x11.is_empty() && (s.platform.starts_with("xcb") || s.wayland.is_empty() && s.socket.is_empty() && s.kind != "wayland")
+    for turn in 0u64..2u64 {
+        if (turn == 0) == x_first {
+            if s.x11.is_empty() { continue }
+            if omacalc.x11.Window.open(s, title, least, mut why) is .Some(x) { return .Some(Window { x: [x] }) }
+        } else if omacalc.wayland.Window.open(s, title, least) is .Some(w) { return .Some(Window { way: [w] }) }
+    }
+    .None
+}
+
+/// Shows it for the first time, in that size if the screen does not dictate one.
+pub fn Window.launch(mut w: Window, wide: i32, high: i32) needs { omacalc.sys.Sys } { if w.way.is_empty() { w.x[0].launch(wide, high) } }
+
+pub fn Window.fd(w: Window) -> i32 { if w.way.is_empty() { w.x[0].fd } else { w.way[0].fd } }
+/// Where a paste comes in, or -1.
+pub fn Window.paste_fd(w: Window) -> i32 { if w.way.is_empty() { -1 } else { w.way[0].paste_fd } }
+/// A frame was given and not yet shown, or nothing of the window is.
+pub fn Window.waiting(w: Window) -> bool { if w.way.is_empty() { w.x[0].waiting() } else { w.way[0].waiting } }
+/// The other side went away, or refused something.
+pub fn Window.broken(w: Window) -> bool { if w.way.is_empty() { w.x[0].broken } else { w.way[0].broken } }
+pub fn Window.error(w: Window) -> str { if w.way.is_empty() { "" } else { w.way[0].error.clone() } }
+pub fn Window.active(w: Window) -> bool { if w.way.is_empty() { w.x[0].active } else { w.way[0].active } }
+pub fn Window.maximized(w: Window) -> bool { !w.way.is_empty() && w.way[0].maximized }
+/// Where the mouse is.
+pub fn Window.mouse(w: Window) -> (f64, f64) { if w.way.is_empty() { w.x[0].mouse } else { w.way[0].mouse } }
+/// Where the window is on the screen, as far as it may know.
+pub fn Window.place(w: Window) -> (i32, i32) { if w.way.is_empty() { w.x[0].place() } else { (0, 0) } }
+/// How often a second a held key repeats, and the wait before the first time in ms. An X server
+/// repeats keys itself.
+pub fn Window.repeat(w: Window) -> (i32, i32) { if w.way.is_empty() { (0, 0) } else { (w.way[0].keys.rate, w.way[0].keys.delay) } }
+
+pub fn Window.idle(w: Window) -> bool { if w.way.is_empty() { w.x[0].events.is_empty() } else { w.way[0].events.is_empty() } }
+pub fn Window.take_events(mut w: Window) -> Vec<Event> { if w.way.is_empty() { std.mem.replace(mut w.x[0].events, []) } else { std.mem.replace(mut w.way[0].events, []) } }
+
+pub fn Window.flush(mut w: Window) needs { omacalc.sys.Sys } { if w.way.is_empty() { w.x[0].flush() } else { w.way[0].flush() } }
+pub fn Window.receive(mut w: Window) needs { omacalc.sys.Sys } { if w.way.is_empty() { w.x[0].receive() } else { w.way[0].receive() } }
+pub fn Window.paste_ready(mut w: Window) needs { omacalc.sys.Sys } { if !w.way.is_empty() { w.way[0].paste_ready() } }
+pub fn Window.title(mut w: Window, text: str) { if w.way.is_empty() { w.x[0].title(text) } else { w.way[0].title(text) } }
+pub fn Window.copy_text(mut w: Window, text: str) { if w.way.is_empty() { w.x[0].copy_text(text) } else { w.way[0].copy_text(text) } }
+pub fn Window.paste(mut w: Window) needs { omacalc.sys.Sys } { if w.way.is_empty() { w.x[0].paste() } else { w.way[0].paste() } }
+
+/// Whether the window has a size of its own, not one the screen dictates.
+pub fn Window.floating(w: Window) -> bool { w.way.is_empty() || w.way[0].floating() }
+
+// The title bar; an X window manager always draws its own.
+pub fn Window.bar_height(w: Window) -> i32 { if w.way.is_empty() { 0 } else { w.way[0].bar_height() } }
+pub fn Window.start_move(mut w: Window) { if !w.way.is_empty() { w.way[0].start_move() } }
+pub fn Window.minimize(mut w: Window) { if !w.way.is_empty() { w.way[0].minimize() } }
+pub fn Window.toggle_maximized(mut w: Window) { if !w.way.is_empty() { w.way[0].toggle_maximized() } }
+pub fn Window.menu(mut w: Window, x: f64, y: f64) { if !w.way.is_empty() { w.way[0].menu(x, y) } }
+
+/// Shows the contents and the title bar, as far as they differ from what is shown.
+pub fn Window.present(mut w: Window, bar: omacalc.scene.Scene, s: omacalc.scene.Scene, wide: i32, high: i32) needs { omacalc.sys.Sys, omacalc.gpu.Gl } {
+    if w.way.is_empty() { w.x[0].present(s); return }
+    w.way[0].present_bar(bar, wide, high)
+    w.way[0].present(s, wide, high)
+}
+/// Has the graphics processor draw from now on, or answers why it can't.
+pub fn Window.use_gpu(mut w: Window) -> str needs { omacalc.sys.Sys, omacalc.gpu.Gl } {
+    if w.way.is_empty() { w.x[0].use_gpu() } else { w.way[0].use_gpu() }
+}
+/// Gives back the memory that only the next frame needs.
+pub fn Window.rest(mut w: Window) needs { omacalc.sys.Sys, omacalc.gpu.Gl } { if w.way.is_empty() { w.x[0].rest() } else { w.way[0].rest() } }
+/// Call it at the end.
+pub fn Window.close(mut w: Window) needs { omacalc.sys.Sys } { if w.way.is_empty() { w.x[0].close() } }

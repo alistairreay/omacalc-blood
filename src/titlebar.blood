@@ -39,7 +39,7 @@ pub fn Titlebar.leave(mut b: Titlebar) {
     b.held = .None
 }
 
-pub fn Titlebar.press(mut b: Titlebar, x: f64, y: f64, by: omacalc.wayland.Press, now: i64) -> Wish {
+pub fn Titlebar.press(mut b: Titlebar, x: f64, y: f64, by: omacalc.window.Press, now: i64) -> Wish {
     b.motion(x, y)
     if by == .Right { return .Menu }
     b.dirty = true

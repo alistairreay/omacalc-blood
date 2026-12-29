@@ -1,0 +1,61 @@
+/// The program's icon, for desktops that ask the window for one. It is data/omacalc.svg, whose
+/// display has one colour here instead of two that are almost the same.
+namespace omacalc.icon
+
+/// Rectangles in the SVG's units, in groups that go on top of one another: x, y, w, h, how round,
+/// and the colour.
+priv const SHAPES: [(i32, i32, i32, i32, i32, u32); 21] = [
+    (114, 82, 284, 364, 25, 0xff0e0e14), (114, 74, 284, 364, 26, 0xff414868), (117, 77, 278, 358, 23, 0xff1a1b26),
+    (140, 100, 232, 84, 14, 0xff84a8f7), (268, 150, 82, 16, 8, 0x590e0e14),
+    (140, 208, 52, 46, 10, 0xff414868), (200, 208, 52, 46, 10, 0xff414868), (260, 208, 52, 46, 10, 0xff414868), (320, 208, 52, 46, 10, 0xff414868),
+    (140, 264, 52, 46, 10, 0xff414868), (200, 264, 52, 46, 10, 0xff414868), (260, 264, 52, 46, 10, 0xff414868),
+    (140, 320, 52, 46, 10, 0xff414868), (200, 320, 52, 46, 10, 0xff414868), (260, 320, 52, 46, 10, 0xff414868),
+    (140, 376, 112, 36, 10, 0xff414868), (260, 376, 52, 36, 10, 0xff414868),
+    (320, 270, 52, 148, 12, 0xff0e0e14), (320, 264, 52, 148, 12, 0xffbb9af7),
+    (334, 324, 24, 7, 3, 0x730e0e14), (334, 341, 24, 7, 3, 0x730e0e14),
+]
+
+/// How much of a pixel at (x, y) such a rectangle covers, 0 to 16, by looking at 16 points in it.
+priv fn cover(s: (i32, i32, i32, i32, i32, u32), x: f64, y: f64, step: f64) -> u32 {
+    let n: u32 = 0
+    let r = s.4.to_f64()
+    let half = (s.2.to_f64() / 2.0, s.3.to_f64() / 2.0)
+    // Most pixels are all in it or all out of it.
+    let e = step / 2.0
+    let mx = (x + e - s.0.to_f64() - half.0).abs()
+    let my = (y + e - s.1.to_f64() - half.1).abs()
+    if mx - e >= half.0 || my - e >= half.1 { return 0 }
+    if mx + e <= half.0 && my + e <= half.1 && (mx + e <= half.0 - r || my + e <= half.1 - r) { return 16 }
+    for i in 0u32..16u32 {
+        let px = x + ((i % 4).to_f64() + 0.5) * step / 4.0 - s.0.to_f64() - half.0
+        let py = y + ((i / 4).to_f64() + 0.5) * step / 4.0 - s.1.to_f64() - half.1
+        let dx = px.abs() - half.0 + r
+        let dy = py.abs() - half.1 + r
+        if dx <= r && dy <= r && (dx <= 0.0 || dy <= 0.0 || dx * dx + dy * dy <= r * r) { n += 1 }
+    }
+    n
+}
+
+/// `size` by `size` pixels: alpha, red, green, blue.
+pub fn draw(size: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    // The SVG enlarges its middle by 1.2.
+    let step = 512.0 / 1.2 / size.to_f64()
+    let from = 256.0 - 256.0 / 1.2
+    for n in 0..size * size {
+        let x = from + (n % size).to_f64() * step
+        let y = from + (n / size).to_f64() * step
+        // Alpha and colours, the latter times the former.
+        let c: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        for s in SHAPES {
+            let a = cover(s, x, y, step).to_f64() / 16.0 * (s.5 >> 24).to_f64() / 255.0
+            if a == 0.0 { continue }
+            c[0] = c[0] * (1.0 - a) + a
+            for k in 1u64..4u64 { c[k] = c[k] * (1.0 - a) + a * (s.5 >> (24 - k.to_u32() * 8) & 0xff).to_f64() }
+        }
+        let v = (c[0] * 255.0 + 0.5).to_u32() << 24
+        if c[0] > 0.0 { for k in 1u64..4u64 { v |= (c[k] / c[0] + 0.5).to_u32() << (24 - k.to_u32() * 8) } }
+        out.push(v)
+    }
+    out
+}
