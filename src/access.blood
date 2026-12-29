@@ -139,7 +139,16 @@ pub fn Access.tell(mut a: Access, f: omacalc.face.Face, active: bool) needs { om
         b.variant("s")
         b.text(now)
         a.emit(t, "Object", "PropertyChange", mut b)
-        if t == .Result { a.said.1 = now } else { a.said.0 = now }
+        if t == .Result { a.said.1 = now; continue }
+        // There is no such label while it is empty.
+        if now.is_empty() != a.said.0.is_empty() {
+            let b = omacalc.bus.Body.new()
+            event(mut b, if now.is_empty() { "remove" } else { "add" }, if now.is_empty() { -1 } else { 0 })
+            b.variant("(so)")
+            a.put(mut b, t)
+            a.emit(.Window, "Object", "ChildrenChanged", mut b)
+        }
+        a.said.0 = now
     }
     a.bus.flush()
 }

@@ -1,0 +1,70 @@
+#!/bin/bash
+# Cross-builds the package for 32-bit ARM: ARMv7 with NEON and hard floats, such
+# as the Apple A5X of the third iPad. It leaves dist/omacalc-blood-armv7h.pkg.tar.zst.
+#
+# Blood has no 32-bit ARM of its own. This uses the port at
+# https://github.com/alistairreay/blood, whose release has the compiler and its
+# standard library for that.
+#
+# On an x86-64 Ubuntu 24.04 or Debian 13 it needs these packages:
+#
+#   clang lld curl zstd libarchive-tools qemu-user gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+set -euo pipefail
+src=$(cd "$(dirname "$0")/.." && pwd)
+work=${ARMV7_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/omacalc-armv7}
+mkdir -p "$work"
+cd "$work"
+
+# The compiler, by its checksum.
+release=v0.0.26-linux-armv7-neon
+archive=blood-0.0.26-armv7-neon-cross-linux-x86_64.tar.gz
+sum=aaf662b2a6e6fe93ef38774371fdc7ce75e2f52d55075d8e297589e53277ad41
+if ! echo "$sum  $archive" | sha256sum --check --status 2>/dev/null; then
+    curl -fsSL --retry 3 -o "$archive" "https://github.com/alistairreay/blood/releases/download/$release/$archive"
+    echo "$sum  $archive" | sha256sum --check
+fi
+rm -rf blood tree package
+mkdir blood tree package
+tar -xzf "$archive" -C blood --no-same-owner
+blood=$(find "$work/blood" -maxdepth 2 -name blood -type f -perm -u+x -print -quit)
+
+# Built for speed and not for size: these processors are slow.
+mkdir tree/omacalc
+cp -r "$src"/{package.blood,src,data,fonts,LICENSE} tree/omacalc
+(cd tree/omacalc && BLOOD_CACHE_DIR="$work/cache" BLOOD_TOOLCHAIN=local \
+    "$blood" build -o omacalc --target linux-armv7 --cpu cortex-a9 --opt 2 --strip-blame)
+
+# The package, laid out by the PKGBUILD.
+. "$src/pkgbuild/PKGBUILD"
+said=$(qemu-arm -cpu cortex-a9 -L /usr/arm-linux-gnueabihf tree/omacalc/omacalc --version)
+[ "$said" = "omacalc $pkgver" ] || { echo "it says: $said" >&2; exit 1; }
+srcdir=$work/tree
+pkgdir=$work/package
+(package)
+date=${SOURCE_DATE_EPOCH:-$(date +%s)}
+{
+    echo "pkgname = $pkgname"
+    echo "pkgbase = $pkgname"
+    echo "xdata = pkgtype=pkg"
+    echo "pkgver = $pkgver-$pkgrel"
+    echo "pkgdesc = $pkgdesc"
+    echo "url = $url"
+    echo "builddate = $date"
+    echo "packager = Unknown Packager"
+    echo "size = $(du -sb --apparent-size "$pkgdir" | cut -f1)"
+    echo "arch = armv7h"
+    printf 'license = %s\n' "${license[@]}"
+    printf 'conflict = %s\n' "${conflicts[@]}"
+    printf 'provides = %s\n' "${provides[@]}"
+    printf 'depend = %s\n' "${depends[@]}"
+    printf 'optdepend = %s\n' "${optdepends[@]/%when asked for/which it does by default}"
+} > "$pkgdir/.PKGINFO"
+find "$pkgdir" -exec touch -h -d "@$date" {} +
+mkdir -p "$src/dist"
+cd "$pkgdir"
+LC_ALL=C bsdtar --uid 0 --gid 0 --uname root --gname root -czf .MTREE --format=mtree \
+    --options='!all,use-set,type,uid,gid,mode,time,size,sha256,link' .PKGINFO usr
+touch -d "@$date" .MTREE
+LC_ALL=C bsdtar --uid 0 --gid 0 --uname root --gname root -cf - .MTREE .PKGINFO usr |
+    zstd -q -19 -f -o "$src/dist/omacalc-blood-armv7h.pkg.tar.zst"
+ls -l "$src/dist/omacalc-blood-armv7h.pkg.tar.zst"

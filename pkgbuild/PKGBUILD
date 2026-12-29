@@ -1,0 +1,65 @@
+# Builds the package from this checkout. As a normal user:
+#
+#   cd pkgbuild && makepkg -si
+#
+# The Blood compiler is fetched for the build only; nothing of it is installed.
+pkgname=omacalc-blood
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Dead-simple calculator for Omarchy, without a toolkit'
+arch=('x86_64' 'aarch64')
+url='https://github.com/alistairreay/omacalc-blood'
+license=('MIT' 'OFL-1.1')
+# libxkbcommon is loaded with the first key pressed, not linked.
+depends=('glibc' 'libxkbcommon')
+makedepends=('clang' 'lld')
+optdepends=('xdg-desktop-portal: the text size and dark mode of the desktop'
+            'at-spi2-core: screen readers'
+            'mesa: drawing with the GPU, when asked for')
+provides=('omacalc')
+conflicts=('omacalc')
+options=('!debug')
+
+_blood=0.0.26
+_from="https://github.com/anomalyco/blood/releases/download/v$_blood"
+source_x86_64=("$_from/blood-$_blood-linux-x86_64.tar.gz")
+source_aarch64=("$_from/blood-$_blood-linux-arm64.tar.gz")
+sha256sums_x86_64=('48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6')
+sha256sums_aarch64=('5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870')
+
+_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+# The compiler from the archive, building for any processor of the architecture
+# and not only recent ones. Its cache is in ~/.cache/blood: it accepts none
+# inside a git checkout, which this directory is.
+_blood() {
+    local at
+    at=$(dirname "$(find "$srcdir" -maxdepth 3 -name blood -type f -perm -u+x -print -quit)")
+    PATH="$at:$PATH" BLOOD_TOOLCHAIN=local BLOOD_CPU=generic blood "$@"
+}
+
+prepare() {
+    rm -rf "$srcdir/omacalc"
+    mkdir "$srcdir/omacalc"
+    cd "$_root"
+    cp -r package.blood src data fonts LICENSE "$srcdir/omacalc"
+}
+
+build() {
+    cd "$srcdir/omacalc"
+    _blood build -o omacalc --opt z --lto full --strip-blame
+}
+
+check() {
+    cd "$srcdir/omacalc"
+    [ "$(./omacalc --version)" = "omacalc $pkgver" ]
+    _blood test
+}
+
+package() {
+    cd "$srcdir/omacalc"
+    install -Dm755 omacalc -t "$pkgdir/usr/bin"
+    install -Dm644 data/omacalc.desktop -t "$pkgdir/usr/share/applications"
+    install -Dm644 data/omacalc.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+    install -Dm644 LICENSE fonts/OFL.txt -t "$pkgdir/usr/share/licenses/$pkgname"
+}
