@@ -86,6 +86,7 @@ would turn it a second time.
 
 It has been run under emulation (QEMU, as a Cortex-A9), with Mesa's software
 driver in place of a GPU. It has not run on a real iPad yet.
+The aarch64 build has only run under emulation too.
 
 ## Build by hand
 
