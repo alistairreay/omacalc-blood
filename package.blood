@@ -10,7 +10,7 @@ Package {
         symbols: [
             "openat", "close", "read", "write", "pwrite", "poll", "mmap", "munmap", "memcpy", "strnlen", "memfd_create",
             "ftruncate", "sendmsg", "recvmsg", "send", "socket", "socketpair", "connect", "fcntl", "geteuid", "getpid", "signal", "setenv",
-            "mallopt", "malloc_trim", "inotify_init1", "inotify_add_watch", "getdents64", "dlopen", "dlsym", "@indirect",
+            "mallopt", "malloc_trim", "pow", "inotify_init1", "inotify_add_watch", "getdents64", "dlopen", "dlsym", "@indirect",
         ]
     }
 }

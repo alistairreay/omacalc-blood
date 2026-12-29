@@ -19,7 +19,7 @@ languages. See [Usage](https://github.com/omacom/omacalc#usage) there.
 
 |                                      | Qt original | This port |
 |--------------------------------------|------------:|----------:|
-| Program                              |      380 KB |    335 KB |
+| Program                              |      380 KB |    333 KB |
 | Libraries it loads                   |      123 MB |      4 MB |
 | Memory (PSS), with the window buffer |       35 MB |    1.5 MB |
 | Start to window                      |       88 ms |      5 ms |
@@ -124,9 +124,9 @@ No display needed. They include the original's own tests. One compares what the
 GPU draws with what the software draws, for each way the screen can be turned; it
 needs Mesa and passes without checking anything where there is none.
 
-The arithmetic was also compared with the original's: two million random key
-presses in several locales gave the same display and the same expression each
-time.
+The arithmetic was also compared with the original's own code: 1.4 million random
+key presses and pasted numbers, in hundreds of locales, gave the same display and
+the same expression each time.
 
 ## Differences
 
@@ -145,7 +145,7 @@ time.
 
 ## Layout
 
-    src/calc, number, power       what the keys do; numbers, as Qt writes them
+    src/calc, number              what the keys do; numbers, as Qt writes them
     src/locale, words             separators of each locale; the 49 languages
     src/face, theme               the window's contents, touch and keys; colours
     src/scene, text, letters,     drawing: what is where, lines of text, the

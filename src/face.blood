@@ -109,7 +109,7 @@ priv fn Face.result(f: Face, b: Box) -> omacalc.text.Line { omacalc.text.line_to
 pub fn Face.whole(f: Face) -> Box { Box { x: 0.0, y: 0.0, w: f.w, h: f.h } }
 
 /// Works a key, whoever asks for it.
-pub fn Face.work(mut f: Face, n: u64) {
+pub fn Face.work(mut f: Face, n: u64) needs { omacalc.number.Math } {
     f.calc.press(key_of(n))
     f.dirty = true
 }
@@ -195,7 +195,7 @@ pub fn Face.press(mut f: Face, who: i32, x: f64, y: f64) {
 }
 
 /// Lets go of a key at (x, y); that works the key if it is still there.
-pub fn Face.release(mut f: Face, who: i32, x: f64, y: f64) {
+pub fn Face.release(mut f: Face, who: i32, x: f64, y: f64) needs { omacalc.number.Math } {
     for i in 0..f.held.len() {
         let (by, n) = f.held[i]
         if by != who { continue }
@@ -214,7 +214,7 @@ pub fn Face.drag(mut f: Face, who: i32, x: f64, y: f64) {
 }
 
 /// A finger goes.
-pub fn Face.lift(mut f: Face, who: i32) {
+pub fn Face.lift(mut f: Face, who: i32) needs { omacalc.number.Math } {
     for i in 0..f.fingers.len() {
         let (by, x, y) = f.fingers[i]
         if by != who { continue }
@@ -233,7 +233,7 @@ pub fn Face.cancel(mut f: Face) {
 // ---- the keyboard
 
 /// A key by its XKB symbol and the text it makes. False when it means nothing here.
-pub fn Face.key(mut f: Face, sym: u32, text: u32) -> bool {
+pub fn Face.key(mut f: Face, sym: u32, text: u32) -> bool needs { omacalc.number.Math } {
     let key: Option<omacalc.calc.Key> = match sym {
         // The keypad without Num Lock has names of its own. A calculator has no use for arrows, and
         // a compositor may give a new window a keyboard whose Num Lock is off.

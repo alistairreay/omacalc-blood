@@ -1,6 +1,12 @@
 /// Numbers as text, to the last digit as Qt writes and reads them.
 namespace omacalc.number
 
+/// The C library's powers, which are the original's too: others differ in the last bit now and
+/// then, and that can show.
+pub extern service Math {
+    fn pow(base: f64, exponent: f64) -> f64 = "pow"
+}
+
 /// The digits of a number, exactly, in limbs of nine from the lowest.
 priv const LIMB: u64 = 1_000_000_000
 

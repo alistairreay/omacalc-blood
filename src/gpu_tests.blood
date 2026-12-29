@@ -23,7 +23,7 @@ fn differ(g: Gpu, t: Target, s: omacalc.scene.Scene, quarters: i32) -> i32 needs
 
 test "the graphics processor draws what the software draws" {
     provide { std.Unsafe } {
-        provide { omacalc.sys.Sys, Gl } {
+        provide { omacalc.sys.Sys, omacalc.number.Math, Gl } {
             if open(-1, []) is .Ok(gpu) {
                 let g = gpu
                 let f = omacalc.face.Face.new(omacalc.calc.Calculator.new(omacalc.locale.Locale.named("en_US")), omacalc.words.Words.in_language("en"))

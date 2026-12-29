@@ -168,7 +168,7 @@ priv fn Access.emit(mut a: Access, t: Thing, group: str, member: str, mut b: oma
 }
 
 /// Call when the bus has something to say.
-pub fn Access.advance(mut a: Access, mut f: omacalc.face.Face) needs { omacalc.sys.Sys } {
+pub fn Access.advance(mut a: Access, mut f: omacalc.face.Face) needs { omacalc.number.Math, omacalc.sys.Sys } {
     let all = a.bus.receive()
     if a.embed == 0 && !a.bus.name.is_empty() { a.introduce() }
     for m in all {
@@ -186,7 +186,7 @@ pub fn Access.advance(mut a: Access, mut f: omacalc.face.Face) needs { omacalc.s
 }
 
 /// Works out the answer to a call, and tells its signature. `.None` for what is not known here.
-priv fn Access.answer(a: Access, mut f: omacalc.face.Face, m: omacalc.bus.Message, mut b: omacalc.bus.Body) -> Option<str> {
+priv fn Access.answer(a: Access, mut f: omacalc.face.Face, m: omacalc.bus.Message, mut b: omacalc.bus.Body) -> Option<str> needs { omacalc.number.Math } {
     let t = thing_at(m.path)
     let d = m.body.view_of()
     let at: u64 = 0

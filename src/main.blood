@@ -38,7 +38,7 @@ priv fn env(name: str, fallback: str) -> str needs { std.sys.Env } { std.sys.Env
 
 pub fn main() -> u8 {
     provide { std.Unsafe } {
-        provide { omacalc.sys.Sys, omacalc.gpu.Gl, std.sys.SystemEnv } {
+        provide { omacalc.sys.Sys, omacalc.gpu.Gl, omacalc.number.Math, std.sys.SystemEnv } {
             let code: u8 = 0
             if parse(std.os.args(), mut code) is .Some(o) { run(o) } else { code }
         }
@@ -62,7 +62,7 @@ struct Held { code: u32, stroke: omacalc.keyboard.Stroke, at: i64 }
 enum Asked { Nothing, Copy, Paste, Quit }
 
 /// Works a key. Shortcuts are left to who can carry them out.
-priv fn stroke_on(mut f: omacalc.face.Face, s: omacalc.keyboard.Stroke) -> Asked {
+priv fn stroke_on(mut f: omacalc.face.Face, s: omacalc.keyboard.Stroke) -> Asked needs { omacalc.number.Math } {
     if s.ctrl || s.logo {
         if s.shift || s.other || s.ctrl && s.logo { return .Nothing }
         return match s.sym { 'c' | 'C' => .Copy, 'v' | 'V' => .Paste, 'q' | 'Q' => if s.ctrl { .Quit } else { .Nothing }, _ => .Nothing }
@@ -71,7 +71,7 @@ priv fn stroke_on(mut f: omacalc.face.Face, s: omacalc.keyboard.Stroke) -> Asked
     .Nothing
 }
 
-priv fn run(o: Options) -> u8 needs { omacalc.sys.Sys, omacalc.gpu.Gl, std.sys.Env } {
+priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omacalc.gpu.Gl, std.sys.Env } {
     // Whoever pastes from here may be gone before it has read everything.
     omacalc.sys.Sys.ignore_pipes()
     let home = env("HOME", "/")

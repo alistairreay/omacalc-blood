@@ -79,7 +79,7 @@ priv fn Calculator.current(c: Calculator) -> f64 {
     if c.numbers.is_empty() { 0.0 } else { c.numbers[c.numbers.len() - 1] }
 }
 
-pub fn Calculator.press(mut c: Calculator, key: Key) {
+pub fn Calculator.press(mut c: Calculator, key: Key) needs { omacalc.number.Math } {
     match key {
         .Digit(d) => c.digit(d),
         .Point => c.point(),
@@ -131,7 +131,7 @@ priv fn Calculator.operator(mut c: Calculator, o: Operator) {
     }
 }
 
-priv fn Calculator.equals(mut c: Calculator) {
+priv fn Calculator.equals(mut c: Calculator) needs { omacalc.number.Math } {
     if c.failed || c.result.is_some() { return }
     // An operator with nothing after it does not count.
     if c.entry.is_empty() { let _ = c.operators.pop() catch { _ => return } } else { c.numbers.push(value(c.entry)) }
@@ -146,7 +146,7 @@ priv fn Calculator.equals(mut c: Calculator) {
 
 /// After + or −, a percentage is one of what stands before it: 200 + 10 % is 220. Otherwise it is
 /// a hundredth: 200 × 10 % is 20.
-priv fn Calculator.percent(mut c: Calculator) {
+priv fn Calculator.percent(mut c: Calculator) needs { omacalc.number.Math } {
     if c.failed { return }
     if c.result is .Some(v) {
         c.clear()
@@ -226,7 +226,7 @@ pub fn Calculator.paste(mut c: Calculator, text: str) -> bool {
 
 /// Powers from the right, then × and ÷, then + and −. Nothing where there is no result: division
 /// by zero, a root of a negative number, or more than fits.
-pub fn evaluate(numbers: [f64], operators: [Operator]) -> Option<f64> {
+pub fn evaluate(numbers: [f64], operators: [Operator]) -> Option<f64> needs { omacalc.number.Math } {
     if numbers.len() != operators.len() + 1 { return .None }
     let left = numbers.to_vec()
     let signs = operators.to_vec()
@@ -237,7 +237,7 @@ pub fn evaluate(numbers: [f64], operators: [Operator]) -> Option<f64> {
         let base = left[i]
         let exponent = left[i + 1]
         if base < 0.0 && exponent.floor() != exponent { return .None }
-        left[i] = omacalc.number.power(base, exponent)
+        left[i] = omacalc.number.Math.pow(base, exponent)
         if !left[i].is_finite() { return .None }
         let _ = left.remove(i + 1) ?? 0.0
         let _ = signs.remove(i) ?? .Power
