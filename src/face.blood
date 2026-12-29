@@ -12,9 +12,6 @@ pub fn launch_size(text_scale: f64) -> (i32, i32) {
     (std.num.max(LEAST.0, round(WIDE * k)), std.num.max(LEAST.1, round(HIGH * k)))
 }
 
-/// What the desktop says about its text scale; nothing for nonsense.
-pub fn text_scale(v: f64) -> Option<f64> { if v > 0.0 { .Some(std.num.clamp(v, 0.5, 3.0)) } else { .None } }
-
 priv fn round(v: f64) -> i32 { (v + 0.5).floor().to_i32() }
 
 @derive(Copy)
@@ -109,6 +106,14 @@ pub fn Face.result_box(f: Face) -> Box {
 }
 priv fn Face.result(f: Face, b: Box) -> omacalc.text.Line { omacalc.text.line_to_fit(f.display(), f.scaled(76.0).to_i32(), f.scaled(22.0).to_i32(), b.w) }
 
+pub fn Face.whole(f: Face) -> Box { Box { x: 0.0, y: 0.0, w: f.w, h: f.h } }
+
+/// Works a key, whoever asks for it.
+pub fn Face.work(mut f: Face, n: u64) {
+    f.calc.press(key_of(n))
+    f.dirty = true
+}
+
 pub fn Face.resize(mut f: Face, w: i32, h: i32) {
     f.w = w.to_f64()
     f.h = h.to_f64()
@@ -196,7 +201,7 @@ pub fn Face.release(mut f: Face, who: i32, x: f64, y: f64) {
         if by != who { continue }
         let _ = f.held.try_remove(i)
         f.dirty = true
-        if f.key_box(n).has(x, y) { f.calc.press(key_of(n)) }
+        if f.key_box(n).has(x, y) { f.work(n) }
         break
     }
     if who == MOUSE { f.hover(x, y) }

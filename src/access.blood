@@ -1,0 +1,404 @@
+/// The window for those who can't see it: screen readers ask over AT-SPI what is in it, and can
+/// press the keys.
+namespace omacalc.access
+
+pub struct Access {
+    pub bus: omacalc.bus.Bus,
+    /// The number of the call that makes this program known; its answer is who the desktop is.
+    priv embed: u32 = 0,
+    priv desktop: (str, str),
+    /// What was last said about the two texts, and whether the window was in front.
+    priv said: (str, str),
+    priv active: bool = false,
+}
+
+/// The things in the window, by the last part of their path.
+@derive(Copy, Eq)
+enum Thing { Program, Window, Expression, Result, Key(u64), Cache, Nothing }
+
+priv const ROOT: str = "/org/a11y/atspi/accessible/"
+priv const ACCESSIBLE: str = "org.a11y.atspi.Accessible"
+priv const APPLICATION: str = "org.a11y.atspi.Application"
+priv const COMPONENT: str = "org.a11y.atspi.Component"
+priv const ACTION: str = "org.a11y.atspi.Action"
+priv const TEXT: str = "org.a11y.atspi.Text"
+
+pub fn Access.new() -> Access { Access { bus: omacalc.bus.Bus.none(), desktop: ("", ""), said: ("", "") } }
+
+priv fn thing_at(path: str) -> Thing {
+    if path == "/org/a11y/atspi/cache" { return .Cache }
+    if !path.starts_with(ROOT) { return .Nothing }
+    match path[ROOT.len()..] {
+        "root" => .Program, "window" => .Window, "expression" => .Expression, "result" => .Result,
+        name => {
+            for n in 0..omacalc.face.KEYS { if name == "key$n" { return .Key(n) } }
+            .Nothing
+        },
+    }
+}
+
+priv fn Thing.path(t: Thing) -> str {
+    match t {
+        .Program => "${ROOT}root", .Window => "${ROOT}window", .Expression => "${ROOT}expression", .Result => "${ROOT}result",
+        .Key(n) => "${ROOT}key$n", _ => "/org/a11y/atspi/null",
+    }
+}
+
+/// Role numbers of AT-SPI, and their names.
+priv fn Thing.role(t: Thing) -> (u32, str) { match t { .Program => (75, "application"), .Window => (23, "frame"), .Key(_) => (43, "button"), _ => (29, "label") } }
+
+priv fn Thing.interfaces(t: Thing) -> Vec<str> {
+    match t {
+        .Program => [ACCESSIBLE, APPLICATION],
+        .Key(_) => [ACCESSIBLE, COMPONENT, ACTION],
+        .Window => [ACCESSIBLE, COMPONENT],
+        _ => [ACCESSIBLE, COMPONENT, TEXT],
+    }
+}
+
+priv fn name(f: omacalc.face.Face, t: Thing) -> str {
+    match t {
+        .Program => "omacalc",
+        .Window => f.words.get(.Calculator),
+        .Expression => f.calc.expression(),
+        .Result => f.display(),
+        .Key(n) => {
+            let word: omacalc.words.Word = match n {
+                0 => .AllClear, 1 => .ToggleSign, 2 => .Percent, 3 => .Divide, 7 => .Multiply, 11 => .Subtract, 15 => .Add, 18 => .Backspace, 19 => .Equals,
+                _ => return f.label(n),
+            }
+            f.words.get(word)
+        },
+        _ => "",
+    }
+}
+
+/// What is directly in a thing.
+priv fn children(f: omacalc.face.Face, t: Thing) -> Vec<Thing> {
+    if t == .Program { return [Thing.Window] }
+    if t != .Window { return [] }
+    let out: Vec<Thing> = []
+    if !f.calc.expression().is_empty() { out.push(.Expression) }
+    out.push(.Result)
+    for n in 0..omacalc.face.KEYS { out.push(.Key(n)) }
+    out
+}
+
+priv fn place(f: omacalc.face.Face, t: Thing) -> omacalc.face.Box {
+    match t { .Expression => f.expression_box(), .Result => f.result_box(), .Key(n) => f.key_box(n), _ => f.whole() }
+}
+
+/// Connects to the bus of the screen readers, or leaves it.
+pub fn Access.follow(mut a: Access, address: str) needs { omacalc.sys.Sys } {
+    a.bus.close()
+    if address.is_empty() { return }
+    a.bus = omacalc.bus.Bus.connect(address)
+    if a.bus.fd < 0 { return }
+    a.said = ("", "")
+    a.active = false
+    a.embed = 0
+    a.bus.flush()
+}
+
+/// Makes this program known, once the bus has given it a name.
+priv fn Access.introduce(mut a: Access) {
+    let b = omacalc.bus.Body.new()
+    a.put(mut b, .Program)
+    a.embed = a.bus.call("org.a11y.atspi.Registry", "${ROOT}root", "org.a11y.atspi.Socket", "Embed", "(so)", b)
+}
+
+/// A reference to a thing.
+priv fn Access.put(a: Access, mut b: omacalc.bus.Body, t: Thing) {
+    b.align(8)
+    b.text(a.bus.name)
+    b.text(t.path())
+}
+
+/// Says what changed since the last time.
+pub fn Access.tell(mut a: Access, f: omacalc.face.Face, active: bool) needs { omacalc.sys.Sys } {
+    if a.bus.fd < 0 || a.bus.name.is_empty() { return }
+    if active != a.active {
+        a.active = active
+        let title = name(f, .Window)
+        let b = omacalc.bus.Body.new()
+        event(mut b, "", 0)
+        b.variant("s")
+        b.text(title)
+        a.emit(.Window, "Window", if active { "Activate" } else { "Deactivate" }, mut b)
+        let b = omacalc.bus.Body.new()
+        event(mut b, "active", if active { 1 } else { 0 })
+        b.variant("(so)")
+        a.put(mut b, .Window)
+        a.emit(.Window, "Object", "StateChanged", mut b)
+    }
+    for t in [Thing.Expression, Thing.Result] {
+        let now = name(f, t)
+        if now == (if t == .Result { a.said.1.clone() } else { a.said.0.clone() }) { continue }
+        let b = omacalc.bus.Body.new()
+        event(mut b, "accessible-name", 0)
+        b.variant("s")
+        b.text(now)
+        a.emit(t, "Object", "PropertyChange", mut b)
+        if t == .Result { a.said.1 = now } else { a.said.0 = now }
+    }
+    a.bus.flush()
+}
+
+/// The beginning of any event: what it is about, and two numbers.
+priv fn event(mut b: omacalc.bus.Body, what: str, first: i32) {
+    b.text(what)
+    b.int(first)
+    b.int(0)
+}
+
+priv fn Access.emit(mut a: Access, t: Thing, group: str, member: str, mut b: omacalc.bus.Body) {
+    // An empty dictionary ends it.
+    let end = b.open(8)
+    b.close(end)
+    a.bus.signal(t.path(), "org.a11y.atspi.Event.$group", member, "siiva{sv}", b)
+}
+
+/// Call when the bus has something to say.
+pub fn Access.advance(mut a: Access, mut f: omacalc.face.Face) needs { omacalc.sys.Sys } {
+    let all = a.bus.receive()
+    if a.embed == 0 && !a.bus.name.is_empty() { a.introduce() }
+    for m in all {
+        if m.reply_to != 0 && m.reply_to == a.embed && m.kind == omacalc.bus.ANSWER {
+            let at: u64 = 0
+            let owner = omacalc.bus.text(m.body.view_of(), mut at)
+            a.desktop = (owner, omacalc.bus.text(m.body.view_of(), mut at))
+        }
+        if m.kind != omacalc.bus.CALL { continue }
+        let b = omacalc.bus.Body.new()
+        let signature = a.answer(mut f, m, mut b)
+        if signature is .Some(s) { a.bus.answer(m, s, b) } else { a.bus.refuse(m) }
+    }
+    a.bus.flush()
+}
+
+/// Works out the answer to a call, and tells its signature. `.None` for what is not known here.
+priv fn Access.answer(a: Access, mut f: omacalc.face.Face, m: omacalc.bus.Message, mut b: omacalc.bus.Body) -> Option<str> {
+    let t = thing_at(m.path)
+    let d = m.body.view_of()
+    let at: u64 = 0
+    if m.interface == "org.freedesktop.DBus.Peer" && m.member == "Ping" { return .Some("") }
+    if t == .Cache {
+        // Nothing is given in advance: each thing answers for itself.
+        if m.member != "GetItems" { return .None }
+        let all = b.open(8)
+        b.close(all)
+        return .Some("a((so)(so)(so)a(so)assusau)")
+    }
+    if t == .Nothing { return .None }
+    match m.interface {
+        "org.freedesktop.DBus.Properties" => {
+            let interface = omacalc.bus.text(d, mut at)
+            match m.member {
+                "Get" => {
+                    let what = omacalc.bus.text(d, mut at)
+                    if a.property(f, t, interface, what, mut b) { .Some("v") } else { .None }
+                },
+                "GetAll" => {
+                    let all = b.open(8)
+                    for n in PROPERTIES.split(" ") {
+                        let one = omacalc.bus.Body.new()
+                        if !a.property(f, t, interface, n, mut one) { continue }
+                        b.align(8)
+                        b.text(n)
+                        let _ = a.property(f, t, interface, n, mut b)
+                    }
+                    b.close(all)
+                    .Some("a{sv}")
+                },
+                // The registry numbers programs; nobody asks for the number.
+                "Set" => .Some(""),
+                _ => .None,
+            }
+        },
+        "org.a11y.atspi.Accessible" => match m.member {
+            "GetRole" => { b.number(t.role().0); .Some("u") },
+            "GetRoleName" | "GetLocalizedRoleName" => { b.text(t.role().1); .Some("s") },
+            "GetState" => {
+                let list = b.open(4)
+                // Enabled, sensitive, showing, visible; a text can't be changed.
+                let front = t == .Window && a.active
+                b.number(1 << 8 | 1 << 24 | 1 << 25 | 1 << 30 | (if front { 2 } else { 0 }))
+                b.number(if t == .Expression || t == .Result { 1 << 11 } else { 0 })
+                b.close(list)
+                .Some("au")
+            },
+            "GetChildAtIndex" => {
+                let n = omacalc.bus.int(d, mut at)
+                let all = children(f, t)
+                a.put(mut b, if n >= 0 && n.to_u64() < all.len() { all[n.to_u64()] } else { .Nothing })
+                .Some("(so)")
+            },
+            "GetChildren" => {
+                let list = b.open(8)
+                for c in children(f, t) { a.put(mut b, c) }
+                b.close(list)
+                .Some("a(so)")
+            },
+            "GetIndexInParent" => {
+                let all = children(f, if t == .Window { .Program } else { .Window })
+                let found: i32 = -1
+                for n in 0..all.len() { if all[n] == t { found = n.to_i32() } }
+                b.int(found)
+                .Some("i")
+            },
+            "GetApplication" => { a.put(mut b, .Program); .Some("(so)") },
+            "GetInterfaces" => {
+                let list = b.open(4)
+                for i in t.interfaces() { b.text(i) }
+                b.close(list)
+                .Some("as")
+            },
+            "GetAttributes" => { let list = b.open(8); b.close(list); .Some("a{ss}") },
+            "GetRelationSet" => { let list = b.open(8); b.close(list); .Some("a(ua(so))") },
+            _ => .None,
+        },
+        "org.a11y.atspi.Application" => match m.member { "GetLocale" => { b.text(f.words.language.replace("-", "_")); .Some("s") }, _ => .None },
+        "org.a11y.atspi.Component" => component(a, f, t, m, mut b),
+        "org.a11y.atspi.Action" => {
+            let .Key(n) = t else { return .None }
+            match m.member {
+                "GetName" | "GetLocalizedName" => { b.text("Press"); .Some("s") },
+                "GetDescription" => { b.text("Triggers the action"); .Some("s") },
+                "GetKeyBinding" => { b.text(""); .Some("s") },
+                "GetActions" => {
+                    let list = b.open(8)
+                    for s in ["Press", "Triggers the action", ""] { b.text(s) }
+                    b.close(list)
+                    .Some("a(sss)")
+                },
+                "DoAction" => {
+                    let ok = omacalc.bus.int(d, mut at) == 0
+                    if ok { f.work(n) }
+                    b.flag(ok)
+                    .Some("b")
+                },
+                _ => .None,
+            }
+        },
+        "org.a11y.atspi.Text" => {
+            let s = name(f, t)
+            let list: Vec<u32> = []
+            for c in s.chars() { list.push(c + 0) }
+            let count = list.len().to_i32()
+            match m.member {
+                "GetText" => {
+                    let from = omacalc.bus.int(d, mut at)
+                    let to = omacalc.bus.int(d, mut at)
+                    b.text(part(list, from, if to < 0 { count } else { to }))
+                    .Some("s")
+                },
+                "GetCharacterAtOffset" => {
+                    let n = omacalc.bus.int(d, mut at)
+                    b.number(if n >= 0 && n < count { list[n.to_u64()] } else { 0 })
+                    .Some("i")
+                },
+                // One character, or all there is: it is one line, and hardly has words.
+                "GetStringAtOffset" | "GetTextAtOffset" => {
+                    let n = omacalc.bus.int(d, mut at)
+                    let one = omacalc.bus.number(d, mut at) == 0
+                    let from = if one { n } else { 0 }
+                    let to = if one { n + 1 } else { count }
+                    b.text(part(list, from, to))
+                    b.int(from)
+                    b.int(to)
+                    .Some("sii")
+                },
+                "GetNSelections" => { b.int(0); .Some("i") },
+                _ => .None,
+            }
+        },
+        _ => .None,
+    }
+}
+
+priv fn part(list: Vec<u32>, from: i32, to: i32) -> str {
+    let out = ""
+    for n in std.num.max(from, 0)..std.num.min(to, list.len().to_i32()) { if std.text.Char.check(list[n.to_u64()]) is .Some(c) { out.push_char(c) } }
+    out
+}
+
+/// Where things are. A window on Wayland does not know its place on the screen, so all places
+/// are within the window.
+priv fn component(a: Access, f: omacalc.face.Face, t: Thing, m: omacalc.bus.Message, mut b: omacalc.bus.Body) -> Option<str> {
+    let p = place(f, t)
+    let d = m.body.view_of()
+    let at: u64 = 0
+    match m.member {
+        "GetExtents" => {
+            b.align(8)
+            for v in [p.x, p.y, p.w, p.h] { b.int(v.to_i32()) }
+            .Some("(iiii)")
+        },
+        "GetPosition" => { b.int(p.x.to_i32()); b.int(p.y.to_i32()); .Some("ii") },
+        "GetSize" => { b.int(p.w.to_i32()); b.int(p.h.to_i32()); .Some("ii") },
+        "Contains" => {
+            let x = omacalc.bus.int(d, mut at)
+            b.flag(p.has(x.to_f64(), omacalc.bus.int(d, mut at).to_f64()))
+            .Some("b")
+        },
+        "GetAccessibleAtPoint" => {
+            let x = omacalc.bus.int(d, mut at).to_f64()
+            let y = omacalc.bus.int(d, mut at).to_f64()
+            let found: Thing = if p.has(x, y) { t } else { .Nothing }
+            for c in children(f, t) { if place(f, c).has(x, y) { found = c } }
+            a.put(mut b, found)
+            .Some("(so)")
+        },
+        "GetLayer" => { b.number(if t == .Window { 7 } else { 3 }); .Some("u") },
+        "GetMDIZOrder" => { b.align(2); b.short(0); .Some("n") },
+        "GetAlpha" => { b.float(1.0); .Some("d") },
+        "GrabFocus" | "SetExtents" | "SetPosition" | "SetSize" | "ScrollTo" | "ScrollToPoint" => { b.flag(false); .Some("b") },
+        _ => .None,
+    }
+}
+
+priv const PROPERTIES: str = "Name Description Parent ChildCount Locale AccessibleId HelpText ToolkitName Version AtspiVersion ToolkitVersion Id NActions CharacterCount CaretOffset"
+
+/// Writes a property as a variant. False for one that is not known.
+priv fn Access.property(a: Access, f: omacalc.face.Face, t: Thing, interface: str, what: str, mut b: omacalc.bus.Body) -> bool {
+    let said: Option<str> = match interface {
+        "org.a11y.atspi.Accessible" => match what {
+            "Name" => .Some(name(f, t)),
+            "Description" | "HelpText" => .Some(""),
+            "Locale" => .Some(f.words.language.replace("-", "_")),
+            "AccessibleId" => .Some(t.path()[ROOT.len()..].clone()),
+            _ => .None,
+        },
+        "org.a11y.atspi.Application" => match what { "ToolkitName" => .Some("omacalc"), "Version" | "ToolkitVersion" => .Some(omacalc.VERSION), "AtspiVersion" => .Some("2.1"), _ => .None },
+        _ => .None,
+    }
+    if said is .Some(s) {
+        b.variant("s")
+        b.text(s)
+        return true
+    }
+    if interface == ACCESSIBLE && what == "Parent" {
+        b.variant("(so)")
+        match t {
+            .Program => {
+                b.align(8)
+                b.text(a.desktop.0)
+                b.text(if a.desktop.1.is_empty() { Thing.Nothing.path() } else { a.desktop.1.clone() })
+            },
+            .Window => a.put(mut b, .Program),
+            _ => a.put(mut b, .Window),
+        }
+        return true
+    }
+    let count: i32 = match what {
+        "ChildCount" => if interface == ACCESSIBLE { children(f, t).len().to_i32() } else { return false },
+        "Id" => if interface == APPLICATION { 0 } else { return false },
+        "NActions" => if interface == ACTION { 1 } else { return false },
+        "CharacterCount" => if interface == TEXT { let n: i32 = 0; for _ in name(f, t).chars() { n += 1 }; n } else { return false },
+        "CaretOffset" => if interface == TEXT { 0 } else { return false },
+        _ => return false,
+    }
+    b.variant("i")
+    b.int(count)
+    true
+}

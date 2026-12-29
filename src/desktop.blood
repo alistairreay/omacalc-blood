@@ -1,0 +1,127 @@
+/// What the desktop says over the session bus: whether it prefers dark or light, how large it
+/// wants text, and whether someone needs to have the window read out.
+namespace omacalc.desktop
+
+pub struct Desktop {
+    pub bus: omacalc.bus.Bus,
+    // The numbers of the calls whose answers are awaited; 0 for none.
+    priv scheme: u32 = 0,
+    priv scale: u32 = 0,
+    priv status: u32 = 0,
+    priv address: u32 = 0,
+    /// The text scale, 1 until it is known.
+    pub text_scale: f64 = 1.0,
+    /// News about dark (true) and light, for whoever takes it.
+    pub dark: Option<bool> = .None,
+    /// Someone wants to know what is in the window, and the bus where they ask.
+    pub read_out: bool = false,
+    pub reader: str = "",
+}
+
+priv const PORTAL: str = "org.freedesktop.portal.Desktop"
+priv const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
+priv const SETTINGS: str = "org.freedesktop.portal.Settings"
+priv const PROPERTIES: str = "org.freedesktop.DBus.Properties"
+priv const INTERFACE: str = "org.gnome.desktop.interface"
+priv const APPEARANCE: str = "org.freedesktop.appearance"
+
+/// Asks everything at once. `address` is DBUS_SESSION_BUS_ADDRESS.
+pub fn Desktop.open(address: str) -> Desktop needs { omacalc.sys.Sys } {
+    let d = Desktop { bus: omacalc.bus.Bus.connect(address) }
+    if d.bus.fd < 0 { return d }
+    d.bus.listen("interface='$SETTINGS',member='SettingChanged',path='$PORTAL_PATH'")
+    d.bus.listen("interface='$PROPERTIES',member='PropertiesChanged',path='/org/a11y/bus'")
+    d.bus.listen("interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.a11y.Bus'")
+    d.scale = d.setting(INTERFACE, "text-scaling-factor")
+    d.scheme = d.setting(APPEARANCE, "color-scheme")
+    d.ask_status()
+    d.bus.flush()
+    d
+}
+
+priv fn Desktop.setting(mut d: Desktop, group: str, key: str) -> u32 {
+    let b = omacalc.bus.Body.new()
+    b.text(group)
+    b.text(key)
+    d.bus.call(PORTAL, PORTAL_PATH, SETTINGS, "Read", "ss", b)
+}
+
+/// This service is not started for the asking: without it nobody reads anything out.
+priv fn Desktop.ask_status(mut d: Desktop) {
+    let b = omacalc.bus.Body.new()
+    b.text("org.a11y.Status")
+    b.text("IsEnabled")
+    d.status = d.bus.call("org.a11y.Bus", "/org/a11y/bus", PROPERTIES, "Get", "ss", b, omacalc.bus.NO_START)
+}
+
+/// Waits for the text scale, which decides how large the window opens, until that time.
+pub fn Desktop.await_scale(mut d: Desktop, until: i64) needs { omacalc.sys.Sys } {
+    while d.scale != 0 && d.bus.fd >= 0 {
+        let left = until - omacalc.sys.now_ms()
+        if left <= 0 || !omacalc.sys.wait(d.bus.fd, left) { break }
+        d.advance()
+    }
+}
+
+/// Call when the bus has something to say.
+pub fn Desktop.advance(mut d: Desktop) needs { omacalc.sys.Sys } {
+    for m in d.bus.receive() {
+        let at: u64 = 0
+        let body = m.body.view_of()
+        if m.kind == omacalc.bus.SIGNAL {
+            match m.member {
+                "SettingChanged" => {
+                    let group = omacalc.bus.text(body, mut at)
+                    let key = omacalc.bus.text(body, mut at)
+                    d.learn(group, key, omacalc.bus.value(body, mut at))
+                },
+                "PropertiesChanged" | "NameOwnerChanged" => d.ask_status(),
+                _ => {},
+            }
+            continue
+        }
+        if m.reply_to == 0 { continue }
+        let v: omacalc.bus.Value = if m.kind == omacalc.bus.ANSWER && m.signature == "v" { omacalc.bus.value(body, mut at) } else { .Other }
+        if m.reply_to == d.scale {
+            d.scale = 0
+            d.learn(INTERFACE, "text-scaling-factor", v)
+        } else if m.reply_to == d.scheme {
+            d.scheme = 0
+            if v is .Number(n) { d.prefer(n) }
+        } else if m.reply_to == d.status {
+            d.status = 0
+            d.read_out = if v is .Number(n) { n != 0.0 } else { false }
+            if d.read_out && d.reader.is_empty() { d.address = d.bus.call("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", "", omacalc.bus.Body.new()) }
+            if !d.read_out { d.reader = "" }
+        } else if m.reply_to == d.address {
+            d.address = 0
+            if m.signature == "s" { d.reader = omacalc.bus.text(body, mut at) }
+        }
+    }
+    d.bus.flush()
+}
+
+/// The portal's numbers for dark and light. Any other is no preference.
+priv fn Desktop.prefer(mut d: Desktop, scheme: f64) { if scheme == 1.0 { d.dark = .Some(true) } else if scheme == 2.0 { d.dark = .Some(false) } }
+
+priv fn Desktop.learn(mut d: Desktop, group: str, key: str, v: omacalc.bus.Value) {
+    if key == "text-scaling-factor" && group == INTERFACE {
+        if scale_in(v) is .Some(s) { d.text_scale = s }
+    } else if key == "color-scheme" && (group == APPEARANCE || group == INTERFACE) {
+        let old = d.dark
+        d.dark = .None
+        match v {
+            .Number(n) => if group == APPEARANCE { d.prefer(n) },
+            .Text(s) => if group == INTERFACE { if s.contains("prefer-dark") { d.dark = .Some(true) } else if s.contains("prefer-light") { d.dark = .Some(false) } },
+            .Other => {},
+        }
+        // It does not say which: the portal may.
+        if d.dark.is_none() { d.dark = old; d.scheme = d.setting(APPEARANCE, "color-scheme") }
+    }
+}
+
+/// A text scale, brought into the range GNOME allows. Nothing for nonsense.
+pub fn scale_in(v: omacalc.bus.Value) -> Option<f64> {
+    let n = match v { .Number(n) => n, .Text(s) => std.num.parse_f64_bytes(s) catch { _ => 0.0 }, .Other => 0.0 }
+    if n > 0.0 { .Some(std.num.clamp(n, 0.5, 3.0)) } else { .None }
+}
