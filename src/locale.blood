@@ -1,0 +1,255 @@
+/// How the numeric locale of the session writes numbers, and reading what other programs wrote.
+namespace omacalc.locale
+
+pub struct Locale {
+    pub point: str = "."
+    pub group: str = ","
+    priv minus: str = "-"
+    priv plus: str = "+"
+    /// What stands before the exponent, such as E or ×10^.
+    priv exponent: str = "E"
+    priv zero: u32 = 48
+    /// The digits that a first group needs before it is split off, and those of the other groups
+    /// and of the last one, for reading. What is written is always in groups of three.
+    priv first: u64 = 1
+    priv higher: u64 = 3
+    priv least: u64 = 3
+    priv cyrillic: bool = false
+}
+
+/// The locale of a name such as `it_IT.UTF-8`; the ordinary one for C and names nobody knows.
+pub fn Locale.named(name: str) -> Locale {
+    let n = split(name)
+    // A script that changes something counts more than the territory, and that more than the language.
+    if n.0.is_empty() || n.2 == "POSIX" { return Locale {} }
+    if !n.1.is_empty() { if find("${n.0}${n.1}") is .Some(l) { return l } }
+    if !n.2.is_empty() { if find("${n.0}${n.2}") is .Some(l) { return l } }
+    find(n.0) ?? Locale {}
+}
+
+/// The session's: `LC_ALL`, `LC_NUMERIC` or `LANG` decides, and Qt takes the exponent alone from
+/// the language of the messages.
+pub fn Locale.of_session() -> Locale needs { std.sys.Env } {
+    let all = variable("LC_ALL")
+    let lang = variable("LANG")
+    let numeric = first_of(all, variable("LC_NUMERIC"), lang)
+    let l = Locale.named(numeric)
+    let words = first_of(all, variable("LC_MESSAGES"), lang)
+    let before = variable("LANGUAGE")
+    let wanted = before[0..std.bytes.find_byte(before, 0, before.len(), ':')].clone()
+    if !words.is_empty() && words != "C" && words != "POSIX" && contradicts(wanted, words) { words = wanted }
+    if words != numeric {
+        let m = Locale.named(words)
+        l.exponent = m.exponent.clone()
+        l.cyrillic = m.cyrillic
+    }
+    l
+}
+
+priv fn variable(name: str) -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(name) ?? "" }
+priv fn first_of(a: str, b: str, c: str) -> str { if !a.is_empty() { a.clone() } else if !b.is_empty() { b.clone() } else { c.clone() } }
+
+/// Whether `maybe` says something else than `known`, rather than less.
+priv fn contradicts(maybe: str, known: str) -> bool {
+    if maybe.is_empty() { return false }
+    let a = split(maybe)
+    let b = split(known)
+    a.0 != b.0 || (!a.1.is_empty() && a.1 != b.1) || (!a.2.is_empty() && a.2 != b.2)
+}
+
+/// The language in small letters, the script as in Latn, and the territory in capitals.
+priv fn split(name: str) -> (str, str, str) {
+    let parts: [str; 3] = ["", "", ""]
+    let n: u64 = 0
+    let bytes: [u8] = name
+    for b in bytes {
+        if std.text.is_ascii_alnum(b) { parts[n].push_byte(b) } else {
+            n += 1
+            // Only a script leaves room for a territory after it.
+            if n > 2 || (n == 2 && parts[1].len() != 4) || (b != '_' && b != '-' && b != '.' && b != '@') { break }
+        }
+    }
+    if parts[0].len() < 2 || parts[0].len() > 3 { return ("", "", "") }
+    let lang = std.text.ascii_lower_str(parts[0])
+    if parts[1].len() == 4 { return (lang, parts[1].clone(), std.text.ascii_upper_str(parts[2])) }
+    (lang, "", std.text.ascii_upper_str(parts[1]))
+}
+
+/// The line of `WAYS` that has the code.
+priv fn find(code: str) -> Option<Locale> {
+    let at = std.text.find(WAYS, " $code ") catch { _ => return .None }
+    let from = at
+    while WAYS.byte(from - 1) != '\n' { from -= 1 }
+    let fields: Vec<str> = [""]
+    for c in WAYS[from..at].chars() {
+        if c == '\t' { fields.push("") } else {
+            let last = fields.len() - 1
+            fields[last].push_char(c)
+        }
+    }
+    let sizes = fields[6].clone()
+    .Some(Locale {
+        point: fields[0].clone(), group: fields[1].clone(), minus: fields[2].clone(), plus: fields[3].clone(), exponent: fields[4].clone(), zero: scalar(fields[5], 0).0,
+        first: (sizes.byte(0) - '0').to_u64(), higher: (sizes.byte(1) - '0').to_u64(), least: (sizes.byte(2) - '0').to_u64(), cyrillic: fields[7] == "1",
+    })
+}
+
+/// `number`, which is as `omacalc.number.format` writes it or still being typed, with this
+/// locale's point, and with its separators in the whole part.
+pub fn Locale.show(l: Locale, number: str) -> str {
+    let start: u64 = if number.starts_with("-") { 1 } else { 0 }
+    let end = start
+    while end < number.len() && std.text.is_ascii_digit(number.byte(end)) { end += 1 }
+    let out = number[0..start].clone()
+    for i in start..end {
+        if i > start && (end - i) % 3 == 0 { out.push(l.group) }
+        out.push(number[i..i + 1])
+    }
+    if end > start && end < number.len() && number.byte(end) == '.' {
+        out.push(l.point)
+        end += 1
+    }
+    out.push(number[end..])
+    out
+}
+
+/// The number that some other program put on the clipboard: as programs write them, as this locale
+/// does, with spaces in it, or with a comma for a point.
+pub fn Locale.read(l: Locale, text: str) -> Option<f64> {
+    let t = trim(text).replace("\u{2212}", "-")
+    if omacalc.number.parse(t) is .Some(v) { return .Some(v) }
+    let own = l.without_groups(t)
+    for e in ["e", "E"] { if l.exponent != e { own = swap_exponent(own, e, l.exponent) } }
+    if l.plain(own) is .Some(v) { return .Some(v) }
+    t = t.replace(" ", "")
+    let usual = Locale {}
+    if usual.plain(t) is .Some(v) { return .Some(v) }
+    usual.plain(t.replace(",", "."))
+}
+
+/// Whether Unicode calls it a space.
+pub fn is_space(c: u32) -> bool {
+    c == 32 || (c >= 9 && c <= 13) || c == 0x85 || c == 0xa0 || c == 0x1680 || (c >= 0x2000 && c <= 0x200a) || c == 0x2028 || c == 0x2029 || c == 0x202f || c == 0x205f || c == 0x3000
+}
+
+pub fn trim(text: str) -> str {
+    let from: u64 = 0
+    let to: u64 = 0
+    let at: u64 = 0
+    let some = false
+    for c in text.chars() {
+        let size = std.text.from_scalar(c).len()
+        if !is_space(c) {
+            if !some { from = at }
+            some = true
+            to = at + size
+        }
+        at += size
+    }
+    text[from..to].clone()
+}
+
+priv fn swap_exponent(text: str, letter: str, exponent: str) -> str { text.replace(letter, exponent) }
+
+/// Whether `what` stands at `at`.
+priv fn at_text(t: [u8], at: u64, what: [u8]) -> bool { what.len() > 0 && at + what.len() <= t.len() && std.bytes.common_prefix_len(t[at..at + what.len()], what) == what.len() }
+priv fn digits(t: [u8], at: u64) -> u64 {
+    let n: u64 = 0
+    while at + n < t.len() && std.text.is_ascii_digit(t[at + n]) { n += 1 }
+    n
+}
+
+/// The text without this locale's group separators if they are all where the display has them,
+/// so that 1.234.567 is read even where the locale itself groups in other sizes.
+priv fn Locale.without_groups(l: Locale, text: str) -> str {
+    let t: [u8] = text
+    let at: u64 = if t.len() > 0 && (t[0] == '-' || t[0] == '+') { 1 } else { 0 }
+    let n = digits(t, at)
+    if n == 0 || n > 3 || !at_text(t, at + n, l.group) { return text.clone() }
+    at += n
+    while at_text(t, at, l.group) && digits(t, at + l.group.len()) >= 3 {
+        at += l.group.len() + 3
+        // A longer run of digits is no group.
+        if at < t.len() && std.text.is_ascii_digit(t[at]) { return text.clone() }
+    }
+    if at_text(t, at, l.point) { at += l.point.len() + digits(t, at + l.point.len()) }
+    if at == t.len() { text.replace(l.group, "") } else { text.clone() }
+}
+
+/// What a number is made of, whatever it looks like in the locale: a digit, or one of `-+,.e`.
+/// 0 is something else. Goes past it.
+priv fn Locale.token(l: Locale, t: [u8], mut at: u64) -> u8 {
+    let b = t[at]
+    if std.text.is_ascii_digit(b) || b == '-' || b == '+' {
+        at += 1
+        return b
+    }
+    let size: u64 = 0
+    let is: u8 = 0
+    if at_text(t, at, "\u{2212}") { size = 3; is = '-' }
+    else if at_text(t, at, l.minus) { size = l.minus.len(); is = '-' }
+    else if at_text(t, at, l.plus) { size = l.plus.len(); is = '+' }
+    else if at_text(t, at, l.group) { size = l.group.len(); is = ',' }
+    else if at_text(t, at, l.point) { size = l.point.len(); is = '.' }
+    else if at_text(t, at, l.exponent) { size = l.exponent.len(); is = 'e' }
+    at += size
+    if size > 0 { return is }
+    let (c, bytes) = scalar(t, at)
+    at += bytes
+    if b | 32 == 'e' && l.exponent.len() == 1 { return 'e' }
+    if c >= l.zero && c < l.zero + 10 { return '0' + (c - l.zero).to_u8() }
+    // Some type a space where the locale wants one that does not break the line.
+    if c == 32 && (l.group == "\u{a0}" || l.group == "\u{202f}") { return ',' }
+    if l.cyrillic && (c == 0x415 || c == 0x435 || c | 32 == 101) { return 'e' }
+    0
+}
+
+/// The character at `at`, and its bytes.
+priv fn scalar(t: [u8], at: u64) -> (u32, u64) {
+    let b = t[at].to_u32()
+    let more: u64 = if b < 0xc0 { 0 } else if b < 0xe0 { 1 } else if b < 0xf0 { 2 } else { 3 }
+    let c = if more == 0 { b } else { b & (0x3f >> more.to_u32()) }
+    for i in 1..=more { c = c << 6 | (t[at + i] & 0x3f).to_u32() }
+    (c, more + 1)
+}
+
+/// Reads a number of this locale, whose group separators have to be where they belong.
+priv fn Locale.plain(l: Locale, text: str) -> Option<f64> {
+    let t: [u8] = text
+    let out = std.bytes.Bytes.new()
+    // 0 in the whole part, 1 after a separator in it, 2 in the fraction, 3 in the exponent.
+    let stage: u64 = 0
+    let group: u64 = 0
+    // The first group is so short that another one has to follow the next.
+    let short = false
+    let wants_digits = true
+    let at: u64 = 0
+    while at < t.len() {
+        let c = l.token(t, mut at)
+        if c == 0 { return .None }
+        if c == '.' || c == 'e' {
+            if stage > 1 && (c == '.' || stage == 3 || wants_digits) { return .None }
+            if c == 'e' && wants_digits { return .None }
+            if stage == 1 && (short || group != l.least) { return .None }
+            stage = if c == '.' { 2 } else { 3 }
+            if c == 'e' { wants_digits = true }
+        } else if c == ',' {
+            if stage > 1 { return .None }
+            if stage == 0 {
+                if group == 0 || group > std.num.max(l.first, l.higher) { return .None }
+                short = l.first > group
+                stage = 1
+            } else {
+                if group != l.higher { return .None }
+                short = false
+            }
+            group = 0
+        } else if std.text.is_ascii_digit(c) {
+            wants_digits = false
+            group += 1
+        }
+        if c != ',' { out.push_byte(c) }
+    }
+    if wants_digits || (stage == 1 && (short || group != l.least)) { return .None }
+    omacalc.number.parse(out.view_of())
+}

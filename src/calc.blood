@@ -1,0 +1,260 @@
+/// What the calculator is doing: the keys that were pressed, and what the display says for it.
+namespace omacalc.calc
+
+@derive(Copy, Eq)
+pub enum Operator { Add, Subtract, Multiply, Divide, Power }
+
+pub fn Operator.sign(o: Operator) -> str { match o { .Add => "+", .Subtract => "−", .Multiply => "×", .Divide => "÷", .Power => "^" } }
+
+@derive(Copy, Eq)
+pub enum Key { Digit { d: u8 }, Point, Operator { o: Operator }, Equals, Percent, Sign, Backspace, Clear }
+
+pub struct Calculator {
+    pub locale: omacalc.locale.Locale
+    /// What has been typed before the entry: every number has an operator after it.
+    priv numbers: Vec<f64> = []
+    priv operators: Vec<Operator> = []
+    /// The number being typed, as it was typed: "5." and "-0" are possible.
+    priv entry: str = ""
+    /// What equals gave, until something is done with it.
+    priv result: Option<f64> = .None
+    pub failed: bool = false
+    /// The calculation that gave the result, or that failed.
+    priv done: str = ""
+}
+
+/// As many digits as the display keeps.
+priv const DIGITS: u64 = 15
+
+/// A number as the display has it, without separators.
+pub fn format(v: f64) -> str { omacalc.number.format(v, DIGITS) }
+
+/// An entry so large or small that it has an exponent is a whole: nothing can be typed after it.
+priv fn is_whole(entry: str) -> bool { entry.contains("e") }
+
+/// The number that an unfinished entry stands for.
+priv fn value(entry: str) -> f64 {
+    let e = if entry.ends_with(".") { entry[0..entry.len() - 1] } else { entry[..] }
+    omacalc.number.parse(e) ?? 0.0
+}
+
+priv fn chopped(entry: str) -> str { entry[0..entry.len() - 1].clone() }
+
+pub fn Calculator.new(move locale: omacalc.locale.Locale) -> Calculator { Calculator { locale } }
+
+/// The line above the display.
+pub fn Calculator.expression(c: Calculator) -> str {
+    if c.failed || c.result.is_some() { c.done.clone() } else { c.write(c.numbers, c.operators) }
+}
+
+/// What the display says. `error` is the word for it.
+pub fn Calculator.display(c: Calculator, error: str) -> str { if c.failed { error.clone() } else { c.locale.show(c.plain("")) } }
+
+/// The same without separators and with a point, which is what other programs read best.
+pub fn Calculator.plain(c: Calculator, error: str) -> str {
+    if c.failed { return error.clone() }
+    if !c.entry.is_empty() { return c.entry.clone() }
+    format(c.result ?? c.current())
+}
+
+/// Numbers and operators in turn, as the line above the display has them.
+priv fn Calculator.write(c: Calculator, numbers: [f64], operators: [Operator]) -> str {
+    let out = ""
+    for i in 0..numbers.len() {
+        if i > 0 { out.push(" ") }
+        out.push(c.locale.show(format(numbers[i])))
+        if i < operators.len() {
+            out.push(" ")
+            out.push(operators[i].sign())
+        }
+    }
+    out
+}
+
+/// The number the calculator is at: the entry, or the one before the last operator, or zero.
+priv fn Calculator.current(c: Calculator) -> f64 {
+    if !c.entry.is_empty() { return value(c.entry) }
+    if c.numbers.is_empty() { 0.0 } else { c.numbers[c.numbers.len() - 1] }
+}
+
+pub fn Calculator.press(mut c: Calculator, key: Key) {
+    match key {
+        .Digit(d) => c.digit(d),
+        .Point => c.point(),
+        .Operator(o) => c.operator(o),
+        .Equals => c.equals(),
+        .Percent => c.percent(),
+        .Sign => c.toggle_sign(),
+        .Backspace => c.backspace(),
+        .Clear => c.clear(),
+    }
+}
+
+/// Typing after an error or a result starts anew, and after a whole value a new number.
+priv fn Calculator.start_typing(mut c: Calculator) {
+    if c.failed || c.result.is_some() { c.clear() }
+    if is_whole(c.entry) { c.entry = "" }
+}
+
+priv fn Calculator.digit(mut c: Calculator, d: u8) {
+    c.start_typing()
+    if c.entry == "0" || c.entry == "-0" { c.entry = chopped(c.entry) }
+    let count: u64 = 0
+    for i in 0..c.entry.len() { if std.text.is_ascii_digit(c.entry.byte(i)) { count += 1 } }
+    // The zero of 0.5 says nothing, so it does not count.
+    if c.entry.starts_with("0.") || c.entry.starts_with("-0.") { count -= 1 }
+    if count < DIGITS { c.entry.push_byte('0' + d) }
+}
+
+priv fn Calculator.point(mut c: Calculator) {
+    c.start_typing()
+    if c.entry.is_empty() { c.entry = "0." } else if !c.entry.contains(".") { c.entry.push(".") }
+}
+
+priv fn Calculator.operator(mut c: Calculator, o: Operator) {
+    if c.failed { return }
+    if c.result is .Some(v) {
+        // On from the exact result, not from the digits shown: 1 ÷ 3 = × 3 is 1. Without a sign
+        // for a zero, as there was none to see.
+        c.clear()
+        c.numbers.push(if v == 0.0 { 0.0 } else { v })
+        c.operators.push(o)
+    } else if !c.entry.is_empty() || c.numbers.is_empty() {
+        c.numbers.push(c.current())
+        c.operators.push(o)
+        c.entry = ""
+    } else {
+        let last = c.operators.len() - 1
+        c.operators[last] = o
+    }
+}
+
+priv fn Calculator.equals(mut c: Calculator) {
+    if c.failed || c.result.is_some() { return }
+    // An operator with nothing after it does not count.
+    if c.entry.is_empty() { let _ = c.operators.pop() catch { _ => return } } else { c.numbers.push(value(c.entry)) }
+    if c.numbers.is_empty() { return }
+    let done = c.write(c.numbers, c.operators)
+    let result = evaluate(c.numbers, c.operators)
+    c.clear()
+    c.done = done
+    c.failed = result.is_none()
+    c.result = result
+}
+
+/// After + or −, a percentage is one of what stands before it: 200 + 10 % is 220. Otherwise it is
+/// a hundredth: 200 × 10 % is 20.
+priv fn Calculator.percent(mut c: Calculator) {
+    if c.failed { return }
+    if c.result is .Some(v) {
+        c.clear()
+        c.entry = format(v / 100.0)
+        return
+    }
+    let v = c.current()
+    let part = v / 100.0
+    let n = c.operators.len()
+    if n > 0 && (c.operators[n - 1] == .Add || c.operators[n - 1] == .Subtract) {
+        if evaluate(c.numbers, c.operators.view_of()[0..n - 1]) is .Some(base) {
+            part = base * v / 100.0
+            // Near the largest number there is, the other way around still works, if less exactly.
+            if !part.is_finite() { part = base * (v / 100.0) }
+        }
+    }
+    if part.is_finite() {
+        c.entry = format(part)
+        return
+    }
+    let done = c.write(c.numbers, c.operators)
+    if !done.is_empty() { done.push(" ") }
+    done.push(c.locale.show(format(v)))
+    done.push(" %")
+    c.clear()
+    c.done = done
+    c.failed = true
+}
+
+priv fn Calculator.toggle_sign(mut c: Calculator) {
+    if c.failed { return }
+    c.edit_result()
+    if c.entry.is_empty() {
+        // Nothing typed yet: a new number, rather than the one before it. 4 + ± 2 is 4 + -2.
+        c.entry = "-0"
+    } else if c.entry.starts_with("-") { c.entry = c.entry[1..].clone() } else { c.entry = "-${c.entry}" }
+}
+
+priv fn Calculator.backspace(mut c: Calculator) {
+    if c.failed {
+        c.clear()
+        return
+    }
+    c.edit_result()
+    if is_whole(c.entry) {
+        c.entry = "0"
+        return
+    }
+    if !c.entry.is_empty() { c.entry = chopped(c.entry) }
+    if c.entry == "-" { c.entry = "" }
+}
+
+/// Takes the digits of the result as if they had been typed.
+priv fn Calculator.edit_result(mut c: Calculator) {
+    if c.result is .Some(v) {
+        c.clear()
+        c.entry = format(v)
+    }
+}
+
+pub fn Calculator.clear(mut c: Calculator) {
+    c.numbers.clear()
+    c.operators.clear()
+    c.entry = ""
+    c.result = .None
+    c.failed = false
+    c.done = ""
+}
+
+/// Takes the number in `text` for the entry. False if there is none.
+pub fn Calculator.paste(mut c: Calculator, text: str) -> bool {
+    let .Some(v) = c.locale.read(text) else { return false }
+    if c.failed || c.result.is_some() { c.clear() }
+    c.entry = format(v)
+    true
+}
+
+/// Powers from the right, then × and ÷, then + and −. Nothing where there is no result: division
+/// by zero, a root of a negative number, or more than fits.
+pub fn evaluate(numbers: [f64], operators: [Operator]) -> Option<f64> {
+    if numbers.len() != operators.len() + 1 { return .None }
+    let left = numbers.to_vec()
+    let signs = operators.to_vec()
+    let i = signs.len()
+    while i > 0 {
+        i -= 1
+        if signs[i] != .Power { continue }
+        let base = left[i]
+        let exponent = left[i + 1]
+        if base < 0.0 && exponent.floor() != exponent { return .None }
+        left[i] = omacalc.number.power(base, exponent)
+        if !left[i].is_finite() { return .None }
+        let _ = left.remove(i + 1) ?? 0.0
+        let _ = signs.remove(i) ?? .Power
+    }
+    let total = 0.0f64
+    let term = left[0]
+    let minus = false
+    for k in 0..signs.len() {
+        let v = left[k + 1]
+        match signs[k] {
+            .Multiply => term *= v,
+            .Divide => term /= v,
+            _ => {
+                total = if minus { total - term } else { total + term }
+                term = v
+                minus = signs[k] == .Subtract
+            },
+        }
+    }
+    total = if minus { total - term } else { total + term }
+    if total.is_finite() { .Some(total) } else { .None }
+}

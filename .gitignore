@@ -1,0 +1,4 @@
+/out/
+/dist/
+/.blood/
+*.pkg.tar.zst

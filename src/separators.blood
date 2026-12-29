@@ -1,0 +1,59 @@
+/// How the locales of the world write numbers. Written by tools/separators.py from Qt's data.
+namespace omacalc.locale
+
+/// A line for each way: decimal point, group separator, minus, plus, exponent, zero, the sizes of
+/// the groups, whether the script is Cyrillic, and the languages, with the script or territory
+/// where only that one differs. Who is not here writes like English.
+priv const WAYS: str = "
+,\t.\t-\t+\tE\t0\t133\t0\t an az bs ca da de fy gl gn id in is jv ku lb ln lo lu mo nl pt rn ro rw sc sg su tr vi wo arg ast aze bos cat dan deu dsb dut frr fry fur ger glg grn hsb ice ind isl jav jgo kgp kin kkj kur lao lij lin ltz lub mgh mua nds nld nnh por ron rum run sag scn seh srd sun tur vie wol yrl enAT enBE enDE enDK enES enID enIT enNL enPL enRO esAR esBO esCL esCO esEC esPY esUY esVE frLU frMA msBN msID quBO shME srME swCD engAT engBE engDE engDK engES engID engIT engNL engPL engRO fraLU fraMA freLU freMA mayBN mayID msaBN msaID queBO spaAR spaBO spaCL spaCO spaEC spaPY spaUY spaVE srpME swaCD shLatn srLatn srpLatn 
+,\t\u{a0}\t-\t+\tE\t0\t133\t0\t af br co cs ff ht la nr oc ss tk ts uz ve afr agq bas blo bre ces cos cze dua dyo ewo ful hat kab kea ksf lat nbl nmg oci prg shi smn ssw szl tso tuk tzm uzb ven yav zgh deAT enCZ enEE enFI enHU enLT enLV enNO enPT enUA enZA esCR frCA ptAO deuAT engCZ engEE engFI engHU engLT engLV engNO engPT engUA engZA fraCA freCA gerAT porAO spaCR 
+.\t,\t-\t+\tE\t0\t133\t0\t esBR esBZ esCU esDO esGT esHN esMX esNI esPA esPE esPR esSV esUS kkCN kuIQ kuIR mnCN sdIN taMY taSG kazCN kurIQ kurIR monCN sndIN spaBR spaBZ spaCU spaDO spaGT spaHN spaMX spaNI spaPA spaPE spaPR spaSV spaUS tamMY tamSG kkArab ksDeva kuArab mnMong sdDeva kaaLatn kasDeva kazArab kurArab monMong sndDeva 
+,\t\u{a0}\t-\t+\tE\t0\t233\t0\t hu hy ie ka lv pl sq alb arm geo hun hye ile kat lav pol sqi ptCH ptCV ptGQ ptGW ptLU ptMO ptMZ ptPT ptST ptTL porCH porCV porGQ porGW porLU porMO porMZ porPT porST porTL 
+\u{66b}\t\u{66c}\t\u{200e}-\u{200e}\t\u{200e}+\u{200e}\t\u{d7}\u{6f1}\u{6f0}^\t\u{6f0}\t133\t0\t ks ps bgn kas lrc mzn pus azIQ azIR azTR paPK urIN uzAF azeIQ azeIR azeTR panPK urdIN uzbAF azArab paArab uzArab azeArab panArab uzbArab 
+.\t,\t-\t+\tE\t0\t123\t0\t dv gu hi ml or pa ta te brx div guj hin kok kxv mal ori pan tam tel xnr enIN engIN 
+,\t\u{a0}\t-\t+\tE\t0\t133\t1\t ab cu cv kk ky os ru tg tt abk chu chv kaz kir oss rus sah tat tgk uzCyrl uzbCyrl 
+,\t\u{202f}\t-\t+\tE\t0\t133\t0\t eo fr rm epo fra fre roh vec enFR enGE engFR engGE 
+.\t'\t-\t+\tE\t0\t133\t0\t tn tsn wal deCH deLI enCH deuCH deuLI engCH gerCH gerLI 
+,\t.\t-\t+\tE\t0\t133\t1\t mk sh sr mac mkd srp azCyrl bsCyrl azeCyrl bosCyrl 
+.\t,\t\u{200e}-\t\u{200e}+\tE\t0\t133\t0\t he iw ur heb urd arAE arEH araAE araEH 
+,\t.\t\u{200e}-\t\u{200e}+\tE\t0\t133\t0\t arDZ arLY arMA arTN araDZ araLY araMA araTN 
+.\t,\t-\t+\tE\t0\t133\t1\t ce mn che kaa mdf mon myv 
+,\t.\t\u{2212}\t+\tE\t0\t133\t0\t eu fo hr baq eus fao hrv 
+,\t\u{a0}\t\u{2212}\t+\tE\t0\t133\t0\t fi nb nn no fin nno nob 
+.\t\u{a0}\t-\t+\tE\t0\t133\t0\t xh dje khq mfe ses twq xho 
+,\t\u{a0}\t-\t+\tE\t0\t233\t1\t be bg bel bul ruUA rusUA 
+,\t.\t-\t+\tE\t0\t233\t0\t es ia it ina ita spa 
+.\t,\t-\t+\tE\t\u{966}\t123\t0\t mr ne sa mar nep san 
+,\t.\t-\t+\te\t0\t133\t0\t el ell gre enSI engSI 
+,\t\u{a0}\t\u{2212}\t+\t\u{d7}10^\t0\t133\t0\t lt sv ksh lit swe 
+,\t\u{a0}\t-\t+\te\t0\t133\t0\t sk slk slo enSK engSK 
+.\t,\t-\t+\tE\t\u{9e6}\t123\t0\t as bn asm ben 
+.\t,\t-\t+\tE\t\u{966}\t133\t0\t bgc bho raj satDeva 
+\u{66b}\t\u{66c}\t\u{200e}\u{2212}\t\u{200e}+\t\u{d7}\u{6f1}\u{6f0}^\t\u{6f0}\t133\t0\t fa fas per 
+.\t,\t-\t+\tE\t\u{1040}\t133\t0\t my bur mya 
+\u{66b}\t\u{66c}\t\u{61c}-\t\u{61c}+\t\u{623}\u{633}\t\u{660}\t133\t0\t ar ara 
+.\t\u{a0}\t-\t+\tE\t0\t133\t1\t ba bak 
+.\t,\t-\t+\tE\t\u{f20}\t123\t0\t dz dzo 
+.\t,\t-\t+\tE\t0\t333\t0\t ee ewe 
+,\t\u{a0}\t\u{2212}\t+\t\u{d7}10^\t0\t233\t0\t et est 
+,\t.\t\u{2212}\t+\t\u{d7}10^\t0\t133\t0\t kl kal 
+.\t\u{66c}\t\u{61c}-\t\u{61c}+\t\u{627}\u{633}\t\u{660}\t133\t0\t sd snd 
+,\t\u{a0}\t\u{2212}\t+\t\u{b7}10^\t0\t133\t0\t se sme 
+,\t.\t\u{2212}\t+\te\t0\t233\t0\t sl slv 
+,\t\u{a0}\t-\t+\t\u{415}\t0\t133\t1\t uk ukr 
+,\t\u{a0}\t-\t+\t\u{d7}10^\t0\t133\t0\t enSE engSE 
+.\t'\t-\t+\tE\t0\t233\t0\t itCH itaCH 
+.\t,\t-\t+\tE\t0\t233\t0\t ocES ociES 
+.\t\u{2e41}\t-\t+\t\u{1e909}\t\u{1e950}\t133\t0\t ffAdlm fulAdlm 
+.\t,\t-\t+\tE\t\u{11136}\t123\t0\t ccp 
+\u{66b}\t\u{66c}\t\u{200f}-\t\u{200f}+\t\u{627}\u{633}\t\u{660}\t133\t0\t ckb 
+.\t\u{12c8}\t-\t+\tE\t0\t133\t0\t gez 
+.\t'\t\u{2212}\t+\tE\t0\t133\t0\t gsw 
+.\t,\t-\t+\tE\t\u{9e6}\t133\t0\t mni 
+.\t\u{60c}\t-\t+\tE\t\u{7c0}\t133\t0\t nqo 
+.\t,\t-\t+\tE\t\u{1c50}\t133\t0\t sat 
+\u{66b}\t\u{66c}\t\u{61c}-\t\u{61c}+\t\u{627}\u{633}\t\u{660}\t133\t0\t sdh 
+,\t\u{a0}\t-\t+\tE\t0\t122\t0\t tok 
+,\t'\t-\t+\tE\t0\t133\t0\t wae 
+.\t,\t-\t+\tE\t\u{abf0}\t133\t0\t mniMtei 
+"

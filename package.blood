@@ -1,0 +1,7 @@
+/// Omacalc: a calculator for Wayland, in Blood.
+Package {
+    name: "omacalc"
+    version: "0.1.0"
+    src: "src"
+    entry: "omacalc.main"
+}

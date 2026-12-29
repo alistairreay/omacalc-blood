@@ -1,0 +1,55 @@
+/// What Omacalc says, in every language Omarchy offers. Written by tools/words.py from i18n/.
+namespace omacalc.words
+
+/// A line for each language: its code, and the words in the order of `Word`.
+priv const CATALOGS: str = "
+ar\tخطأ\tالحاسبة\tحذف للخلف\tمسح الكل\tتبديل الإشارة\tنسبة مئوية\tقسمة\tضرب\tطرح\tجمع\tيساوي
+bg\tГрешка\tКалкулатор\tИзтриване назад\tИзчистване на всичко\tСмяна на знака\tПроцент\tДеление\tУмножение\tИзваждане\tСъбиране\tРавно
+bn\tত্রুটি\tক্যালকুলেটর\tব্যাকস্পেস\tসব মুছুন\tচিহ্ন পরিবর্তন\tশতাংশ\tভাগ\tগুণ\tবিয়োগ\tযোগ\tসমান
+ca\tError\tCalculadora\tRetrocés\tEsborra-ho tot\tCanvia el signe\tPercentatge\tDivideix\tMultiplica\tResta\tSuma\tIgual
+cs\tChyba\tKalkulačka\tSmazat poslední\tVymazat vše\tZměnit znaménko\tProcento\tDělit\tNásobit\tOdečíst\tPřičíst\tRovná se
+da\tFejl\tLommeregner\tSlet tilbage\tRyd alt\tSkift fortegn\tProcent\tDivider\tGang\tTræk fra\tLæg til\tLig med
+de\tFehler\tTaschenrechner\tRücktaste\tAlles löschen\tVorzeichen wechseln\tProzent\tDividieren\tMultiplizieren\tSubtrahieren\tAddieren\tGleich
+el\tΣφάλμα\tΑριθμομηχανή\tΔιαγραφή προς τα πίσω\tΚαθαρισμός όλων\tΑλλαγή προσήμου\tΠοσοστό\tΔιαίρεση\tΠολλαπλασιασμός\tΑφαίρεση\tΠρόσθεση\tΊσον
+es-MX\tError\tCalculadora\tRetroceso\tBorrar todo\tCambiar signo\tPorcentaje\tDividir\tMultiplicar\tRestar\tSumar\tIgual
+et\tViga\tKalkulaator\tTagasilüke\tTühjenda kõik\tMuuda märki\tProtsent\tJaga\tKorruta\tLahuta\tLiida\tVõrdub
+fa\tخطا\tماشین‌حساب\tپاک کردن به عقب\tپاک کردن همه\tتغییر علامت\tدرصد\tتقسیم\tضرب\tتفریق\tجمع\tمساوی
+fi\tVirhe\tLaskin\tAskelpalautin\tTyhjennä kaikki\tVaihda etumerkki\tProsentti\tJaa\tKerro\tVähennä\tLisää\tOn yhtä kuin
+fil\tError\tKalkulador\tBurahin pabalik\tBurahin lahat\tPalitan ang sign\tPorsiyento\tHatiin\tI-multiply\tIbawas\tIdagdag\tKatumbas
+fr\tErreur\tCalculatrice\tRetour arrière\tTout effacer\tChanger le signe\tPourcentage\tDiviser\tMultiplier\tSoustraire\tAdditionner\tÉgal
+ga\tEarráid\tÁireamhán\tCúlspás\tGlan gach rud\tAthraigh an comhartha\tCéatadán\tRoinn\tIolraigh\tDealaigh\tSuimigh\tCothrom le
+he\tשגיאה\tמחשבון\tמחיקה לאחור\tניקוי הכול\tהחלפת סימן\tאחוז\tחילוק\tכפל\tחיסור\tחיבור\tשווה
+hi\tत्रुटि\tकैलकुलेटर\tबैकस्पेस\tसब साफ़ करें\tचिह्न बदलें\tप्रतिशत\tभाग\tगुणा\tघटाएँ\tजोड़ें\tबराबर
+hr\tPogreška\tKalkulator\tBrisanje unatrag\tOčisti sve\tPromijeni predznak\tPostotak\tPodijeli\tPomnoži\tOduzmi\tZbroji\tJednako
+hu\tHiba\tSzámológép\tVisszatörlés\tÖsszes törlése\tElőjelváltás\tSzázalék\tOsztás\tSzorzás\tKivonás\tÖsszeadás\tEgyenlő
+id\tGalat\tKalkulator\tHapus mundur\tHapus semua\tUbah tanda\tPersen\tBagi\tKali\tKurang\tTambah\tSama dengan
+is\tVilla\tReiknivél\tBakka\tHreinsa allt\tSkipta um formerki\tPrósent\tDeila\tMargfalda\tDraga frá\tLeggja saman\tJafnt og
+it\tErrore\tCalcolatrice\tCancella\tCancella tutto\tCambia segno\tPercentuale\tDividi\tMoltiplica\tSottrai\tSomma\tUguale
+ja\tエラー\t電卓\t1文字削除\tすべてクリア\t符号を切り替え\tパーセント\t割る\t掛ける\t引く\t足す\tイコール
+ko\t오류\t계산기\t백스페이스\t모두 지우기\t부호 바꾸기\t퍼센트\t나누기\t곱하기\t빼기\t더하기\t같음
+lt\tKlaida\tSkaičiuotuvas\tTrinti atgal\tIšvalyti viską\tKeisti ženklą\tProcentai\tDalyti\tDauginti\tAtimti\tSudėti\tLygu
+lv\tKļūda\tKalkulators\tDzēst atpakaļ\tNotīrīt visu\tMainīt zīmi\tProcenti\tDalīt\tReizināt\tAtņemt\tSaskaitīt\tVienāds ar
+ms\tRalat\tKalkulator\tUndur\tKosongkan semua\tTukar tanda\tPeratus\tBahagi\tDarab\tTolak\tTambah\tSama dengan
+nl\tFout\tRekenmachine\tBackspace\tAlles wissen\tTeken omdraaien\tProcent\tDelen\tVermenigvuldigen\tAftrekken\tOptellen\tIs gelijk aan
+no\tFeil\tKalkulator\tSlett bakover\tTøm alt\tBytt fortegn\tProsent\tDel\tGang\tTrekk fra\tLegg til\tEr lik
+pl\tBłąd\tKalkulator\tUsuń wstecz\tWyczyść wszystko\tZmień znak\tProcent\tDziel\tMnóż\tOdejmij\tDodaj\tRówna się
+pt-BR\tErro\tCalculadora\tApagar\tLimpar tudo\tInverter sinal\tPorcentagem\tDividir\tMultiplicar\tSubtrair\tSomar\tIgual
+pt\tErro\tCalculadora\tApagar\tLimpar tudo\tMudar o sinal\tPercentagem\tDividir\tMultiplicar\tSubtrair\tSomar\tIgual
+ro\tEroare\tCalculator\tȘterge înapoi\tȘterge tot\tSchimbă semnul\tProcent\tÎmparte\tÎnmulțește\tScade\tAdună\tEgal
+ru\tОшибка\tКалькулятор\tСтереть\tОчистить всё\tСменить знак\tПроцент\tРазделить\tУмножить\tВычесть\tСложить\tРавно
+si\tදෝෂය\tගණක යන්ත්‍රය\tපසුපසට මකන්න\tසියල්ල හිස් කරන්න\tලකුණ මාරු කරන්න\tප්‍රතිශතය\tබෙදන්න\tගුණ කරන්න\tඅඩු කරන්න\tඑකතු කරන්න\tසමාන
+sk\tChyba\tKalkulačka\tZmazať posledné\tVymazať všetko\tZmeniť znamienko\tPercento\tDeliť\tNásobiť\tOdčítať\tPripočítať\tRovná sa
+sl\tNapaka\tKalkulator\tVračalka\tPočisti vse\tSpremeni predznak\tOdstotek\tDeli\tPomnoži\tOdštej\tSeštej\tJe enako
+sr\tГрешка\tКалкулатор\tБрисање уназад\tОбриши све\tПромени знак\tПроценат\tПодели\tПомножи\tОдузми\tСабери\tЈеднако
+sv\tFel\tKalkylator\tBacksteg\tRensa allt\tByt tecken\tProcent\tDividera\tMultiplicera\tSubtrahera\tAddera\tLika med
+sw\tHitilafu\tKikokotoo\tFuta nyuma\tFuta yote\tBadilisha alama\tAsilimia\tGawanya\tZidisha\tToa\tOngeza\tSawa na
+ta\tபிழை\tகணிப்பான்\tபின்னோக்கி அழி\tஅனைத்தையும் அழி\tகுறியை மாற்று\tசதவீதம்\tவகு\tபெருக்கு\tகழி\tகூட்டு\tசமம்
+th\tข้อผิดพลาด\tเครื่องคิดเลข\tลบถอยหลัง\tล้างทั้งหมด\tสลับเครื่องหมาย\tเปอร์เซ็นต์\tหาร\tคูณ\tลบ\tบวก\tเท่ากับ
+tr\tHata\tHesap makinesi\tGeri sil\tTümünü temizle\tİşareti değiştir\tYüzde\tBöl\tÇarp\tÇıkar\tTopla\tEşittir
+uk\tПомилка\tКалькулятор\tСтерти\tОчистити все\tЗмінити знак\tВідсоток\tПоділити\tПомножити\tВідняти\tДодати\tДорівнює
+ur\tخرابی\tکیلکولیٹر\tپیچھے مٹائیں\tسب صاف کریں\tعلامت بدلیں\tفیصد\tتقسیم\tضرب\tتفریق\tجمع\tبرابر
+uz\tXato\tKalkulyator\tOrqaga o‘chirish\tHammasini tozalash\tIshorani almashtirish\tFoiz\tBo‘lish\tKo‘paytirish\tAyirish\tQo‘shish\tTeng
+vi\tLỗi\tMáy tính\tXóa lùi\tXóa tất cả\tĐổi dấu\tPhần trăm\tChia\tNhân\tTrừ\tCộng\tBằng
+zh-CN\t错误\t计算器\t退格\t全部清除\t切换正负号\t百分比\t除\t乘\t减\t加\t等于
+zh-TW\t錯誤\t計算機\t退格\t全部清除\t切換正負號\t百分比\t除\t乘\t減\t加\t等於
+"
