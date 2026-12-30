@@ -22,7 +22,7 @@ languages. See [Usage](https://github.com/omacom/omacalc#usage) there.
 
 |                                 | Qt, Wayland | Port, Wayland |  Qt, X11 | Port, X11 |
 |---------------------------------|------------:|--------------:|---------:|----------:|
-| Program                         |      380 KB |        374 KB |          |           |
+| Program                         |      380 KB |        376 KB |          |           |
 | Libraries it loads              |      123 MB |          4 MB |   123 MB |      4 MB |
 | Memory (PSS and window buffer)  |       34 MB |        1.4 MB |    32 MB |    0.5 MB |
 | Start to window                 |       80 ms |        4.5 ms |    82 ms |    3.6 ms |
@@ -41,6 +41,21 @@ which that machine has to emulate: it then took 140 MB and 200 ms to start. On a
 machine with a GPU, Qt spends less CPU on drawing than that and uses the GPU
 instead, which was not measured. The port was built as the package builds it, and
 drew in software, its default on x86-64.
+
+On an iPad 3 (Cortex-A9, PowerVR SGX543MP4) under labwc, with version 0.1.0:
+
+|                                      | Qt original | Port, GPU | Port, software |
+|--------------------------------------|------------:|----------:|---------------:|
+| Libraries it loads                   |       79 MB |      4 MB |           4 MB |
+| Memory (PSS)                         |      50 MiB |   6.8 MiB |       0.96 MiB |
+| Cold start to first picture          |    2,599 ms |    281 ms |         271 ms |
+| Warm start to first picture          |    1,805 ms |    280 ms |         283 ms |
+| Time the GPU is busy for `1234*5678=`|       62 ms |     25 ms |          12 ms |
+| CPU time when left open              |        none |      none |           none |
+
+Up to 200 ms of the port's start was spent waiting for the desktop's text size,
+and bursts of keys were drawn at 29 pictures a second. Version 0.1.1 changes
+both; it has not been measured there yet.
 
 ## Install
 
@@ -88,9 +103,9 @@ Where the screen is built in upside down, as the compositor says through version
 can show it without another pass. It sets `MESA_GL_PREROTATE=0` for that, or Mesa
 would turn it a second time.
 
-It has been run under emulation (QEMU, as a Cortex-A9), with Mesa's software
-driver in place of a GPU. It has not run on a real iPad yet.
-The aarch64 build has only run under emulation too.
+Version 0.1.0 has run on a real iPad 3, see above. The tests here run it under
+emulation (QEMU, as a Cortex-A9), with Mesa's software driver in place of a GPU.
+The aarch64 build has only run under emulation.
 
 ## Build by hand
 
@@ -123,6 +138,11 @@ with GBM. On X11 it draws into the window, which needs a driver that knows XCB
 software, so that the window does not wait for the driver. If something is
 missing, the program says what and stays with software.
 
+With either, while one picture waits to be shown on Wayland, the next is drawn
+already if there is something new. So it is ready when the compositor asks, and a
+slow machine does not miss every other refresh of the screen. This takes a third
+buffer, which is given back two seconds after the last change.
+
 ## Tests
 
     blood test
@@ -153,6 +173,10 @@ It has not run on a real X11 desktop yet.
 - The font holds Latin and Cyrillic letters only. The word for an error in
   other scripts, such as Japanese or Arabic, is a picture made from Noto fonts,
   where Qt takes whatever font is installed.
+- The window opens at the latest 50 ms after the start, also if the desktop has
+  not yet said how large it wants text. The original waits up to 200 ms. If the
+  answer comes later, the window takes the right size then, unless it has been
+  given another one by then, as Sway does at once.
 - A theme's page colour is drawn opaque, also if it has an alpha.
 - Where the compositor leaves the title bar to the program (GNOME), the port
   draws its own, in the colours of the theme.

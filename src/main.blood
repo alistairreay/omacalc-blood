@@ -1,7 +1,7 @@
 /// The program: its options, and the loop that waits for everything at once.
 namespace omacalc
 
-const VERSION: str = "0.1.0"
+const VERSION: str = "0.1.1"
 
 priv const HELP: str = "Usage: omacalc [options]
 A calculator for Omarchy
@@ -52,8 +52,10 @@ priv const PREFERS_GPU: bool = omacalc.sys.WORD == 4
 /// How long after the last change the memory for drawing is given back.
 priv const REST: i64 = 2000
 
-/// How long the window waits for the desktop to say how large it wants text.
-priv const PATIENCE: i64 = 200
+/// How long the window waits for the desktop to say how large it wants text, and how long after
+/// that it still takes its word. Both are from the start, in ms.
+priv const PATIENCE: i64 = 50
+priv const LATE: i64 = 2000
 
 /// A key that is held down, and when it comes again.
 struct Held { code: u32, stroke: omacalc.keyboard.Stroke, at: i64 }
@@ -105,6 +107,8 @@ priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omac
     window.launch(wide, high)
     // Its size when the screen does not dictate one.
     let own = (wide, high)
+    // The size it was opened with, as long as the right one may still come.
+    let opened: Option<(i32, i32)> = if desktop.asking() { .Some(own) } else { .None }
     let scale: f64 = 1.0
     let scene = omacalc.scene.Scene.new()
     let bar = omacalc.titlebar.Titlebar.new()
@@ -117,6 +121,19 @@ priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omac
     let running = true
 
     while running && !window.broken() {
+        if opened is .Some(first) && !desktop.asking() {
+            opened = .None
+            let size = omacalc.face.launch_size(desktop.text_scale)
+            // Not if the user has made it another size since.
+            if own == first && size != first && omacalc.sys.now_ms() < began + LATE && window.resize(size.0, size.1) {
+                own = size
+                wide = size.0
+                high = size.1
+                face.resize(wide, high)
+                bar.dirty = true
+            }
+        }
+        window.show_next()
         if std.mem.replace(mut desktop.dark, .None) is .Some(dark) {
             if dark != face.theme.dark {
                 face.theme.dark = dark
@@ -126,7 +143,7 @@ priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omac
             }
         }
         let bar_dirty = bar.dirty && window.bar_height() > 0
-        if shown && !window.waiting() && (face.dirty || bar_dirty) {
+        if shown && window.room() && (face.dirty || bar_dirty) {
             if bar_dirty { bar.draw(face.theme, face.words.get(.Calculator), wide, scale, window.active(), window.maximized()) }
             if face.dirty { face.draw(mut scene, scale) }
             window.present(bar.scene, scene, wide, high)
@@ -139,7 +156,7 @@ priv fn run(o: Options) -> u8 needs { omacalc.number.Math, omacalc.sys.Sys, omac
         let until: i64 = 0
         for at in [theme_watch.due, words_watch.due, rest_at, match held { .Some(h) => h.at, .None => 0 }] { if at > 0 && (until == 0 || at < until) { until = at } }
         let wait: i32 = if until == 0 { -1 } else { std.num.clamp(until - omacalc.sys.now_ms(), 0, 60000).to_i32() }
-        if shown && !window.waiting() && (face.dirty || bar.dirty && window.bar_height() > 0) || !window.idle() { wait = 0 }
+        if shown && window.room() && (face.dirty || bar.dirty && window.bar_height() > 0) || !window.idle() { wait = 0 }
         let p: [omacalc.sys.PollFd; 6] = [
             readable(window.fd()), readable(theme_watch.fd), readable(words_watch.fd), readable(window.paste_fd()), readable(desktop.bus.fd), readable(access.bus.fd),
         ]

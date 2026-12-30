@@ -90,7 +90,8 @@ pub struct Window {
     priv free: Vec<u32> = [],
     priv ids: Ids = Ids {},
     priv synced: bool = false,
-    priv outputs: Vec<(u32, i32)> = [],
+    /// Screens: the object, the scale, and the shorter side in device pixels.
+    priv outputs: Vec<(u32, i32, i32)> = [],
     /// Those the window is on.
     priv on_outputs: Vec<u32> = [],
     priv sheet: Sheet = Sheet {},
@@ -103,6 +104,8 @@ pub struct Window {
     /// The compositor was told that a buffer is turned.
     priv turned: bool = false,
     priv want: (i32, i32),
+    /// The compositor has said how large the window is to be.
+    priv dictated: bool = false,
     pub active: bool = false,
     pub maximized: bool = false,
     priv tiled: bool = false,
@@ -125,6 +128,11 @@ pub struct Window {
     priv cursor_buffer: u32 = 0,
     /// A frame was given and not yet shown.
     pub waiting: bool = false,
+    /// The size is settled, so that a frame can be drawn before it is due.
+    priv settled: bool = false,
+    /// The buffer with the frame after that, which the surface has but does not show yet; 0 for
+    /// none.
+    priv next: u32 = 0,
     /// The compositor went away, or refused something.
     pub broken: bool = false,
     pub error: str = "",
@@ -357,7 +365,7 @@ priv fn Window.global(mut w: Window, name: u32, interface: str, version: u32) {
         "wl_shm" => w.ids.shm = w.bind(name, interface, 1),
         "wl_output" => {
             let id = w.bind(name, interface, std.num.min(version, 2))
-            w.outputs.push((id, 1))
+            w.outputs.push((id, 1, 0))
         },
         "wl_seat" => if w.ids.seat == 0 { w.ids.seat = w.bind(name, interface, std.num.min(version, 5)) },
         "wl_data_device_manager" => w.ids.boards = w.bind(name, interface, 1),
@@ -397,7 +405,13 @@ priv fn Window.handle(mut w: Window, object: u32, op: u32, d: [u8]) needs { omac
         w.call(i.wm, 3, [get(d, 0)])
     } else if object == i.toplevel {
         if op == 0 {
-            w.want = (int(d, 0), int(d, 4))
+            let want = (int(d, 0), int(d, 4))
+            if want != w.want {
+                w.want = want
+                w.dictated = true
+                w.settled = false
+                w.forget_next()
+            }
             let on = false
             w.maximized = false
             w.fullscreen = false
@@ -448,7 +462,8 @@ priv fn Window.handle(mut w: Window, object: u32, op: u32, d: [u8]) needs { omac
         for n in 0..w.bar_sheet.buffers.len() { if w.bar_sheet.buffers[n].id == object { w.bar_sheet.buffers[n].busy = false; return } }
         for n in 0..w.outputs.len() {
             if w.outputs[n].0 == object {
-                if op == 3 { w.outputs[n] = (object, int(d, 0)); w.whole_scale() }
+                if op == 1 && get(d, 0) & 1 != 0 { w.outputs[n].2 = std.num.min(int(d, 4), int(d, 8)) }
+                if op == 3 { w.outputs[n].1 = int(d, 0); w.whole_scale() }
                 return
             }
         }
@@ -715,6 +730,15 @@ pub fn Window.paste_ready(mut w: Window) needs { omacalc.sys.Sys } {
 /// Whether the window has a size of its own, not one the screen dictates.
 pub fn Window.floating(w: Window) -> bool { !w.maximized && !w.tiled && !w.fullscreen }
 
+/// Whether the window can take that size by itself. Only if the compositor never dictated one, as
+/// some then stretch what they are given or go by their own size, and if it fits the screen for
+/// sure: nobody would make it smaller now.
+pub fn Window.can_resize(w: Window, wide: i32, high: i32) -> bool {
+    if w.dictated || !w.floating() { return false }
+    for o in w.outputs { if w.on_outputs.contains(o.0) && std.num.max(wide, high + w.bar_height()) * o.1 > o.2 { return false } }
+    true
+}
+
 /// How much of the window's height its own title bar takes.
 pub fn Window.bar_height(w: Window) -> i32 { if w.plain && !w.fullscreen { BAR } else { 0 } }
 
@@ -952,13 +976,44 @@ priv const STRIP: i32 = 32
 priv fn Window.attach(mut w: Window, mut sheet: Sheet, n: u64, surface: u32, viewport: u32, s: omacalc.scene.Scene, wide: i32, high: i32, damage: Vec<omacalc.scene.Area>) {
     sheet.shown = s.shown()
     sheet.buffers[n].busy = true
+    if w.waiting && surface == w.ids.surface { w.next = sheet.buffers[n].id }
     w.call(surface, 1, [sheet.buffers[n].id, 0, 0])
     for a in damage { w.call(surface, 9, [signed(a.x0), signed(a.y0), signed(a.x1 - a.x0), signed(a.y1 - a.y0)]) }
     if viewport != 0 { w.call(viewport, 2, [signed(wide), signed(high)]) } else { w.call(surface, 8, [s.scale.to_u32()]) }
 }
 
+/// Whether a frame can be drawn. While one waits to be shown, the next can be drawn: then that is
+/// ready as soon as the compositor asks, and a slow machine does not miss every other picture of
+/// the screen. Not while the size changes, which would make that a waste,
+/// nor with a title bar, which would have to come along.
+pub fn Window.room(w: Window) -> bool { !w.waiting || w.settled && w.next == 0 && !w.plain }
+
+/// Shows the frame that was drawn ahead, if it is its turn. The compositor hears of it before the
+/// frame after that is drawn.
+pub fn Window.show_next(mut w: Window) needs { omacalc.sys.Sys } {
+    if w.next != 0 && !w.waiting { w.next = 0; w.commit(); w.flush() }
+}
+
+/// The frame that was drawn ahead does not fit any more. What the surface has of it is replaced by
+/// the next one.
+priv fn Window.forget_next(mut w: Window) {
+    if w.next == 0 { return }
+    for n in 0..w.sheet.buffers.len() { if w.sheet.buffers[n].id == w.next { w.sheet.buffers[n].busy = false } }
+    w.next = 0
+    w.sheet.shown = omacalc.scene.Shown.nothing()
+    w.tell(.Redraw)
+}
+
+/// Has the compositor show what the surface was given, and say when the next frame is due.
+priv fn Window.commit(mut w: Window) {
+    w.ids.frame = w.make(w.ids.surface, 3, [])
+    w.waiting = true
+    w.settled = true
+    w.call(w.ids.surface, 6, [])
+}
+
 /// Shows a scene, if it differs from what is shown. `wide` by `high` is the window's size in
-/// interface pixels.
+/// interface pixels. While the last one waits to be shown, this one becomes the next.
 pub fn Window.present(mut w: Window, s: omacalc.scene.Scene, wide: i32, high: i32) needs { omacalc.sys.Sys, omacalc.gpu.Gl } {
     let sheet = std.mem.replace(mut w.sheet, Sheet {})
     let new = false
@@ -968,12 +1023,10 @@ pub fn Window.present(mut w: Window, s: omacalc.scene.Scene, wide: i32, high: i3
         if new && w.turned { w.call(w.ids.surface, 7, [0]); w.turned = false }
     }
     w.sheet = move sheet
-    if new {
-        w.ids.frame = w.make(w.ids.surface, 3, [])
-        w.waiting = true
-    }
+    // It is the next.
+    if w.waiting { return }
     // What the title bar shows waits for this, too.
-    if new || w.plain { w.call(w.ids.surface, 6, []) }
+    if new { w.commit() } else if w.plain { w.call(w.ids.surface, 6, []) }
 }
 
 /// The same with the graphics processor. When that has no memory left, there is none afterwards.

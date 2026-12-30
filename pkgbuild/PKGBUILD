@@ -4,7 +4,7 @@
 #
 # The Blood compiler is fetched for the build only; nothing of it is installed.
 pkgname=omacalc-blood
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc='Dead-simple calculator for Omarchy, without a toolkit'
 arch=('x86_64' 'aarch64')

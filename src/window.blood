@@ -84,6 +84,8 @@ pub fn Window.fd(w: Window) -> i32 { if w.way.is_empty() { w.x[0].fd } else { w.
 pub fn Window.paste_fd(w: Window) -> i32 { if w.way.is_empty() { -1 } else { w.way[0].paste_fd } }
 /// A frame was given and not yet shown, or nothing of the window is.
 pub fn Window.waiting(w: Window) -> bool { if w.way.is_empty() { w.x[0].waiting() } else { w.way[0].waiting } }
+/// Whether a frame can be drawn now: to be shown, or to be the next.
+pub fn Window.room(w: Window) -> bool { if w.way.is_empty() { !w.x[0].waiting() } else { w.way[0].room() } }
 /// The other side went away, or refused something.
 pub fn Window.broken(w: Window) -> bool { if w.way.is_empty() { w.x[0].broken } else { w.way[0].broken } }
 pub fn Window.error(w: Window) -> str { if w.way.is_empty() { "" } else { w.way[0].error.clone() } }
@@ -109,6 +111,11 @@ pub fn Window.paste(mut w: Window) needs { omacalc.sys.Sys } { if w.way.is_empty
 
 /// Whether the window has a size of its own, not one the screen dictates.
 pub fn Window.floating(w: Window) -> bool { w.way.is_empty() || w.way[0].floating() }
+/// Gives it another size than it was opened with. True when the program just takes that; on an X
+/// server word comes when the window has it.
+pub fn Window.resize(mut w: Window, wide: i32, high: i32) -> bool {
+    if w.way.is_empty() { w.x[0].resize(wide, high); false } else { w.way[0].can_resize(wide, high) }
+}
 
 // The title bar; an X window manager always draws its own.
 pub fn Window.bar_height(w: Window) -> i32 { if w.way.is_empty() { 0 } else { w.way[0].bar_height() } }
@@ -123,6 +130,8 @@ pub fn Window.present(mut w: Window, bar: omacalc.scene.Scene, s: omacalc.scene.
     w.way[0].present_bar(bar, wide, high)
     w.way[0].present(s, wide, high)
 }
+/// Shows a frame that was drawn ahead, if it is its turn.
+pub fn Window.show_next(mut w: Window) needs { omacalc.sys.Sys } { if !w.way.is_empty() { w.way[0].show_next() } }
 /// Has the graphics processor draw from now on, or answers why it can't.
 pub fn Window.use_gpu(mut w: Window) -> str needs { omacalc.sys.Sys, omacalc.gpu.Gl } {
     if w.way.is_empty() { w.x[0].use_gpu() } else { w.way[0].use_gpu() }

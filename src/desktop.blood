@@ -9,6 +9,9 @@ pub struct Desktop {
     priv scale: u32 = 0,
     priv status: u32 = 0,
     priv address: u32 = 0,
+    /// The portal is not running, or does not know the text scale. It is asked once more, which
+    /// starts it.
+    priv asleep: bool = false,
     /// The text scale, 1 until it is known.
     pub text_scale: f64 = 1.0,
     /// News about dark (true) and light, for whoever takes it.
@@ -32,18 +35,19 @@ pub fn Desktop.open(address: str) -> Desktop needs { omacalc.sys.Sys } {
     d.bus.listen("interface='$SETTINGS',member='SettingChanged',path='$PORTAL_PATH'")
     d.bus.listen("interface='$PROPERTIES',member='PropertiesChanged',path='/org/a11y/bus'")
     d.bus.listen("interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.a11y.Bus'")
-    d.scale = d.setting(INTERFACE, "text-scaling-factor")
+    // The first of these does not start the portal, so that the bus says at once if it must be.
+    d.scale = d.setting(INTERFACE, "text-scaling-factor", omacalc.bus.NO_START)
     d.scheme = d.setting(APPEARANCE, "color-scheme")
     d.ask_status()
     d.bus.flush()
     d
 }
 
-priv fn Desktop.setting(mut d: Desktop, group: str, key: str) -> u32 {
+priv fn Desktop.setting(mut d: Desktop, group: str, key: str, flags: u8 = 0) -> u32 {
     let b = omacalc.bus.Body.new()
     b.text(group)
     b.text(key)
-    d.bus.call(PORTAL, PORTAL_PATH, SETTINGS, "Read", "ss", b)
+    d.bus.call(PORTAL, PORTAL_PATH, SETTINGS, "Read", "ss", b, flags)
 }
 
 /// This service is not started for the asking: without it nobody reads anything out.
@@ -54,9 +58,13 @@ priv fn Desktop.ask_status(mut d: Desktop) {
     d.status = d.bus.call("org.a11y.Bus", "/org/a11y/bus", PROPERTIES, "Get", "ss", b, omacalc.bus.NO_START)
 }
 
-/// Waits for the text scale, which decides how large the window opens, until that time.
+/// Whether the text scale may still come.
+pub fn Desktop.asking(d: Desktop) -> bool { d.scale != 0 && d.bus.fd >= 0 }
+
+/// Waits for the text scale, which decides how large the window opens, until that time. A portal
+/// that has yet to start is not waited for.
 pub fn Desktop.await_scale(mut d: Desktop, until: i64) needs { omacalc.sys.Sys } {
-    while d.scale != 0 && d.bus.fd >= 0 {
+    while d.asking() && !d.asleep {
         let left = until - omacalc.sys.now_ms()
         if left <= 0 || !omacalc.sys.wait(d.bus.fd, left) { break }
         d.advance()
@@ -85,6 +93,7 @@ pub fn Desktop.advance(mut d: Desktop) needs { omacalc.sys.Sys } {
         if m.reply_to == d.scale {
             d.scale = 0
             d.learn(INTERFACE, "text-scaling-factor", v)
+            if m.kind != omacalc.bus.ANSWER && !d.asleep { d.asleep = true; d.scale = d.setting(INTERFACE, "text-scaling-factor") }
         } else if m.reply_to == d.scheme {
             d.scheme = 0
             if v is .Number(n) { d.prefer(n) }
