@@ -42,20 +42,19 @@ machine with a GPU, Qt spends less CPU on drawing than that and uses the GPU
 instead, which was not measured. The port was built as the package builds it, and
 drew in software, its default on x86-64.
 
-On an iPad 3 (Cortex-A9, PowerVR SGX543MP4) under labwc, with version 0.1.0:
+On an iPad 3 (Cortex-A9, PowerVR SGX543MP4) under labwc, version 0.1.1:
 
-|                                      | Qt original | Port, GPU | Port, software |
-|--------------------------------------|------------:|----------:|---------------:|
-| Libraries it loads                   |       79 MB |      4 MB |           4 MB |
-| Memory (PSS)                         |      50 MiB |   6.8 MiB |       0.96 MiB |
-| Cold start to first picture          |    2,599 ms |    281 ms |         271 ms |
-| Warm start to first picture          |    1,805 ms |    280 ms |         283 ms |
-| Time the GPU is busy for `1234*5678=`|       62 ms |     25 ms |          12 ms |
-| CPU time when left open              |        none |      none |           none |
+|                                     | Qt original | Port, GPU | Port, software |
+|-------------------------------------|------------:|----------:|---------------:|
+| Memory when left open (PSS)         |    49.8 MiB |   6.5 MiB |        1.0 MiB |
+| Warm start to first picture         |    1,805 ms |    258 ms |         261 ms |
+| Pictures a second, with 67 keys     |             |        60 |             59 |
+| CPU for that, program and labwc     |             |      20 % |           74 % |
+| GPU for that                        |             |      13 % |            5 % |
 
-Up to 200 ms of the port's start was spent waiting for the desktop's text size,
-and bursts of keys were drawn at 29 pictures a second. Version 0.1.1 changes
-both; it has not been measured there yet.
+The port gives its first picture to labwc after 25 to 30 ms; the rest of its
+start passes in labwc. The GPU is the default there because labwc then takes the
+picture without a copy: it needs 9 % of the CPU for that burst, and not 51 %.
 
 ## Install
 
@@ -103,7 +102,7 @@ Where the screen is built in upside down, as the compositor says through version
 can show it without another pass. It sets `MESA_GL_PREROTATE=0` for that, or Mesa
 would turn it a second time.
 
-Version 0.1.0 has run on a real iPad 3, see above. The tests here run it under
+Version 0.1.1 has run on a real iPad 3, see above. The tests here run it under
 emulation (QEMU, as a Cortex-A9), with Mesa's software driver in place of a GPU.
 The aarch64 build has only run under emulation.
 
