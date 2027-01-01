@@ -1,7 +1,7 @@
 /// The program: its options, and the loop that waits for everything at once.
 namespace omacalc
 
-const VERSION: str = "0.1.1"
+const VERSION: str = "0.1.2"
 
 priv const HELP: str = "Usage: omacalc [options]
 A calculator for Omarchy

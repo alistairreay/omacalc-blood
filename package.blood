@@ -1,7 +1,7 @@
 /// Omacalc: a calculator for Wayland and X11 desktops, in Blood.
 Package {
     name: "omacalc"
-    version: "0.1.1"
+    version: "0.1.2"
     src: "src"
     entry: "omacalc.main"
     ffi: Ffi {
