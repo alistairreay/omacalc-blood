@@ -4,7 +4,10 @@ A port of [Omacalc](https://github.com/omacom/omacalc), the dead-simple
 calculator for Omarchy, from Qt Quick and C++ to
 [Blood](https://github.com/anomalyco/blood).
 
-<img width="400" alt="Omacalc in Blood with the Tokyo Night theme" src="screenshots/omacalc.png" />
+<p>
+  <img width="300" alt="Omacalc in Blood with the Tokyo Night theme" src="screenshots/omacalc.png" />
+  <img width="500" alt="Omacalc in Blood running on an iPad 3 with OpenGL ES 2" src="screenshots/omacalc-ipad3.jpg" />
+</p>
 
 It uses no toolkit. It speaks the protocols of Wayland and X11 itself, and D-Bus
 for the settings of the desktop and for screen readers. It draws in software or,
@@ -48,7 +51,7 @@ On an iPad 3 (Cortex-A9, PowerVR SGX543MP4) under labwc, version 0.1.1:
 |-------------------------------------|------------:|----------:|---------------:|
 | Memory when left open (PSS)         |    49.8 MiB |   6.5 MiB |        1.0 MiB |
 | Warm start to first picture         |    1,805 ms |    258 ms |         261 ms |
-| Pictures a second, with 67 keys     |             |        60 |             59 |
+| Frames per second, with 67 keys     |             |        60 |             59 |
 | CPU for that, program and labwc     |             |      20 % |           74 % |
 | GPU for that                        |             |      13 % |            5 % |
 
@@ -63,7 +66,7 @@ On Omarchy, or any Arch Linux, x86-64:
     curl -LO https://github.com/alistairreay/omacalc-blood/releases/latest/download/omacalc-blood-x86_64.pkg.tar.zst
     sudo pacman -U omacalc-blood-x86_64.pkg.tar.zst
 
-On 32-bit ARM, ARMv7 with NEON, such as the third iPad, the same with
+On 32-bit ARM, ARMv7 with NEON, such as the iPad 3, the same with
 `omacalc-blood-armv7h.pkg.tar.zst`, and on aarch64 with
 `omacalc-blood-aarch64.pkg.tar.zst`. To compile it yourself:
 
